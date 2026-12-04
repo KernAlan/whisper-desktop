@@ -112,6 +112,7 @@ async function handleWakeWordDetected(payload) {
 
   const targetCaptureId = randomUUID();
   const targetContextPromise = targetContextService.capture();
+  transcriptionService.warmConnection();
   windowManager.showWindow({ autoHide: false });
   BrowserWindow.getAllWindows().forEach((window) => {
     window.webContents.send("wake-word-detected", {
@@ -225,6 +226,7 @@ function setupShortcut() {
     const targetCapturePromise = showRecovery
       ? Promise.resolve(null)
       : targetContextService.capture();
+    if (!showRecovery) transcriptionService.warmConnection();
     windowManager.showWindow({ autoHide: false });
     const windows = BrowserWindow.getAllWindows();
     windows.forEach((window) =>
@@ -272,6 +274,7 @@ function setupShortcut() {
     shortcutRegistration.commandShortcutOk = true;
   } else {
     const commandHandler = async () => {
+      transcriptionService.warmConnection();
       const targetContext = await targetContextService.capture();
       const selection = await typingService.captureSelectedText({ targetContext });
       windowManager.showWindow({ autoHide: false });
@@ -590,6 +593,7 @@ app.on("ready", async () => {
 
   const savedApiKey = credentialService.loadApiKey();
   if (savedApiKey) setActiveApiKey(savedApiKey, "secure storage");
+  transcriptionService.warmConnection();
   diagnostics.printStartup({
     logFilePath: logger.getCurrentLogPath(),
     appVersion: app.getVersion(),

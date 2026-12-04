@@ -363,7 +363,14 @@ export class RecorderController {
   }
 
   _startMediaRecorderSegment(stream) {
-    const recorder = new MediaRecorder(stream);
+    const recorderOptions =
+      typeof MediaRecorder.isTypeSupported === "function" &&
+      MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? { mimeType: "audio/webm;codecs=opus", audioBitsPerSecond: 48000 }
+        : undefined;
+    const recorder = recorderOptions
+      ? new MediaRecorder(stream, recorderOptions)
+      : new MediaRecorder(stream);
     const chunks = [];
     recorder.ondataavailable = (event) => {
       if (event.data?.size !== 0) chunks.push(event.data);

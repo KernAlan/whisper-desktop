@@ -62,6 +62,22 @@ class TranscriptionService {
     this.maxRecoverySessions = maxRecoverySessions;
     this.maxRecoveryBytes = maxRecoveryBytes;
     this.maxRecoveryAgeMs = maxRecoveryAgeMs;
+    this.lastWarmAt = 0;
+  }
+
+  // Pre-opens the HTTPS/TLS connection to Groq while the user is speaking so
+  // the transcription request skips the ~150-200ms cold TLS handshake.
+  warmConnection() {
+    if (!this.apiKey || typeof fetch !== "function") return;
+    const now = Date.now();
+    if (now - this.lastWarmAt < 3000) return;
+    this.lastWarmAt = now;
+    const signal = typeof AbortSignal?.timeout === "function"
+      ? AbortSignal.timeout(3000)
+      : undefined;
+    fetch("https://api.groq.com/", { method: "HEAD", signal })
+      .then((res) => res.arrayBuffer?.().catch(() => {}))
+      .catch(() => {});
   }
 
   setApiKey(apiKey) {
@@ -176,14 +192,9 @@ class TranscriptionService {
 
     this.previewActive = true;
     this.previewAbortRequested = false;
-    const tempFilePath = path.join(
-      os.tmpdir(),
-      `preview_audio_${Date.now()}_${Math.random().toString(36).slice(2)}.webm`
-    );
 
     try {
-      await fs.writeFile(tempFilePath, Buffer.from(arrayBuffer));
-      const result = await this._transcribeOne(tempFilePath, {
+      const result = await this._transcribeOne(Buffer.from(arrayBuffer), {
         timeoutMs: Math.min(this.timeoutMs, PREVIEW_TIMEOUT_MS),
         onAbortController: (controller) => {
           this.previewAbortController = controller;
@@ -207,7 +218,6 @@ class TranscriptionService {
       this.previewActive = false;
       this.previewAbortController = null;
       this.previewAbortRequested = false;
-      await fs.unlink(tempFilePath).catch(() => {});
     }
   }
 
@@ -312,10 +322,11 @@ class TranscriptionService {
     return { text: text || "", model: usedModel };
   }
 
-  async _createTranscription(tempFilePath, model, timeoutMs, timeoutMessage, options = {}) {
+  async _createTranscription(audioSource, model, timeoutMs, timeoutMessage, options = {}) {
     const controller = new AbortController();
     let timedOut = false;
-    const stream = fs.createReadStream(tempFilePath);
+    const isBuffer = Buffer.isBuffer(audioSource);
+    const stream = isBuffer ? null : fs.createReadStream(audioSource);
     const timeoutId = setTimeout(() => {
       timedOut = true;
       controller.abort();
@@ -326,9 +337,12 @@ class TranscriptionService {
     }
 
     try {
+      const file = isBuffer
+        ? await Groq.toFile(audioSource, "audio.webm", { type: "audio/webm" })
+        : stream;
       return await this.groq.audio.transcriptions.create(
         {
-          file: stream,
+          file,
           model,
           response_format: "text",
           prompt: [this.dictionaryService?.buildPrompt?.(), options.prompt]
@@ -343,7 +357,7 @@ class TranscriptionService {
       throw error;
     } finally {
       clearTimeout(timeoutId);
-      if (!stream.destroyed) {
+      if (stream && !stream.destroyed) {
         stream.destroy();
       }
     }
@@ -590,16 +604,9 @@ class TranscriptionService {
     this.active = true;
     const startedAt = Date.now();
     const queueDelay = startedAt - item.queuedAt;
-    let tempFilePath = null;
 
     try {
-      tempFilePath = path.join(
-        os.tmpdir(),
-        `temp_audio_${Date.now()}_${Math.random().toString(36).slice(2)}.webm`
-      );
-
-      await fs.writeFile(tempFilePath, Buffer.from(item.arrayBuffer));
-      const result = await this._transcribeOne(tempFilePath);
+      const result = await this._transcribeOne(Buffer.from(item.arrayBuffer));
 
       const durationMs = Date.now() - startedAt;
       this.logger.log(
@@ -611,21 +618,12 @@ class TranscriptionService {
         model: result.model,
       });
       item.resolve(result.text);
-
-      // Success — delete temp file
-      if (tempFilePath && (await fs.pathExists(tempFilePath))) {
-        await fs.unlink(tempFilePath).catch((cleanupError) => {
-          this.logger.warn("Failed to remove temp audio file:", cleanupError);
-        });
-      }
     } catch (error) {
-      // Failure — save to recovery instead of deleting
+      // Failure — save to recovery only on error so normal dictations skip disk I/O
       const durationMs = Date.now() - startedAt;
-      if (tempFilePath && (await fs.pathExists(tempFilePath))) {
-        const recovery = await this._saveToRecovery(tempFilePath);
-        if (recovery) {
-          error.recoveryFiles = [recovery];
-        }
+      const recovery = await this.saveAudioBufferToRecovery(item.arrayBuffer).catch(() => null);
+      if (recovery) {
+        error.recoveryFiles = [recovery];
       }
       this.logger.warn(
         `[Transcribe] failed queueDelay=${queueDelay}ms duration=${durationMs}ms error=${error?.message || error}`

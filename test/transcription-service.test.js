@@ -359,3 +359,35 @@ test("recovery pruning removes expired sessions but keeps the newest session", a
   assert.equal(fs.existsSync(newPath), true);
   fs.removeSync(recoveryDir);
 });
+
+test("transcribe streams audio buffer in memory via toFile without creating temp files", async () => {
+  const recoveryDir = fs.mkdtempSync(path.join(os.tmpdir(), "whisper-recovery-"));
+  let receivedFile = null;
+  const service = new TranscriptionService({
+    apiKey: "test-key",
+    model: "whisper-large-v3-turbo",
+    fallbackModel: "whisper-large-v3",
+    timeoutMs: 1000,
+    maxQueue: 2,
+    recoveryDir,
+    logger: { log() {}, warn() {}, error() {} },
+  });
+  service.groq = {
+    audio: {
+      transcriptions: {
+        async create(body) {
+          receivedFile = body.file;
+          return "hello in memory";
+        },
+      },
+    },
+  };
+
+  const text = await service.transcribe(Uint8Array.from([1, 2, 3, 4]).buffer);
+
+  assert.equal(text, "hello in memory");
+  assert.equal(receivedFile?.name, "audio.webm");
+  assert.equal(receivedFile?.size, 4);
+  assert.equal(fs.readdirSync(recoveryDir).length, 0);
+  fs.removeSync(recoveryDir);
+});

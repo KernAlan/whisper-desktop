@@ -67,6 +67,7 @@ const MUTABLE_KEYS = [
   "clipboardRestoreDelayMs",
   "pasteChunkChars",
   "pasteChunkDelayMs",
+  "micIdleReleaseMs",
   "wakePhraseEnabled",
 ];
 const SETTINGS_VERSION = 4;
@@ -109,6 +110,7 @@ function createRuntimeDefaults(config) {
     clipboardRestoreDelayMs: config.app.clipboardRestoreDelayMs,
     pasteChunkChars: config.app.pasteChunkChars,
     pasteChunkDelayMs: config.app.pasteChunkDelayMs,
+    micIdleReleaseMs: config.app.micIdleReleaseMs,
     wakePhraseEnabled: config.app.wakePhraseEnabled,
   };
 }
@@ -191,6 +193,11 @@ function applyRuntimeSettings(current, payload = {}) {
   const pasteChunkDelayMs = cleanNumber(payload.pasteChunkDelayMs);
   if (pasteChunkDelayMs !== null && pasteChunkDelayMs >= 10) {
     next.pasteChunkDelayMs = pasteChunkDelayMs;
+  }
+
+  const micIdleReleaseMs = cleanNumber(payload.micIdleReleaseMs);
+  if (micIdleReleaseMs !== null && micIdleReleaseMs >= 0) {
+    next.micIdleReleaseMs = micIdleReleaseMs;
   }
 
   if (typeof payload.wakePhraseEnabled === "boolean") {

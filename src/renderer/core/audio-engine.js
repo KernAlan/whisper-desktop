@@ -8,10 +8,18 @@ function isPermissionError(error) {
   );
 }
 
-function createAudioConstraints(deviceId) {
+function isHeadsetLabel(label = "") {
+  return /\b(headset|headphones|earphone|earphones|airpods|buds|hands-free)\b/i.test(
+    String(label || "")
+  );
+}
+
+function createAudioConstraints(deviceId, label = "") {
+  // Bluetooth HFP headsets already run echo cancellation in hardware; disabling
+  // WebRTC's software AEC avoids a render-loopback tap across A2DP/HFP switches.
   const audioOptions = {
     noiseSuppression: true,
-    echoCancellation: true,
+    echoCancellation: !isHeadsetLabel(label),
     autoGainControl: true,
   };
 
@@ -33,10 +41,23 @@ export class AudioEngine {
     this.pcmTap = null;
     this.activeStream = null;
     this.activeDevice = null;
+    this.cachedSelectedDevice = null;
+    this.ensureStreamPromise = null;
+  }
+
+  invalidateDeviceCache() {
+    this.cachedSelectedDevice = null;
+  }
+
+  hasLiveStream() {
+    return Boolean(
+      this.activeStream?.getTracks?.().some((track) => track.readyState === "live")
+    );
   }
 
   async refreshDeviceSelection() {
     const selectedDevice = await this.chooseDevice();
+    this.cachedSelectedDevice = selectedDevice || null;
     if (!selectedDevice) {
       this.activeDevice = null;
       return null;
@@ -51,16 +72,38 @@ export class AudioEngine {
   }
 
   async ensureStream({ forceRefresh = false } = {}) {
-    if (!forceRefresh && this.activeStream) {
-      const hasLiveTrack = this.activeStream
-        .getTracks()
-        .some((track) => track.readyState === "live");
-      if (hasLiveTrack) return this.activeStream;
+    if (!forceRefresh && this.hasLiveStream()) {
+      if (this.audioContext?.state === "suspended" && typeof this.audioContext.resume === "function") {
+        await this.audioContext.resume();
+      }
+      return this.activeStream;
     }
 
-    const selectedDevice = await this.chooseDevice();
+    if (this.ensureStreamPromise) {
+      if (!forceRefresh) return this.ensureStreamPromise;
+      await this.ensureStreamPromise.catch(() => {});
+    }
+
+    this.ensureStreamPromise = this._openStream({ forceRefresh }).finally(() => {
+      this.ensureStreamPromise = null;
+    });
+    return this.ensureStreamPromise;
+  }
+
+  async _openStream({ forceRefresh = false } = {}) {
+    if (!forceRefresh && this.hasLiveStream()) {
+      if (this.audioContext?.state === "suspended" && typeof this.audioContext.resume === "function") {
+        await this.audioContext.resume();
+      }
+      return this.activeStream;
+    }
+
+    const selectedDevice = !forceRefresh && this.cachedSelectedDevice
+      ? this.cachedSelectedDevice
+      : await this.chooseDevice();
+    this.cachedSelectedDevice = selectedDevice || null;
     const deviceId = selectedDevice?.deviceId;
-    const constraints = createAudioConstraints(deviceId);
+    const constraints = createAudioConstraints(deviceId, selectedDevice?.label);
 
     await this.releaseStream();
 
@@ -68,6 +111,7 @@ export class AudioEngine {
     try {
       this.activeStream = await navigator.mediaDevices.getUserMedia(constraints);
     } catch (error) {
+      this.cachedSelectedDevice = null;
       this.onDiagnostics({
         type: "mic-stream-error",
         stage: deviceId ? "selected-device" : "default-device",
@@ -82,7 +126,9 @@ export class AudioEngine {
 
       console.warn(`Selected microphone failed; retrying default input. ${formatError(error)}`);
       usedFallbackDevice = true;
-      this.activeStream = await navigator.mediaDevices.getUserMedia(createAudioConstraints(null));
+      this.activeStream = await navigator.mediaDevices.getUserMedia(
+        createAudioConstraints(null, selectedDevice?.label)
+      );
     }
 
     const activeTrack = this.activeStream.getAudioTracks()[0];

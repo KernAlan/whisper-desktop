@@ -10,10 +10,18 @@ const preferredKeywords = [
 ];
 const avoidKeywords = ["stereo mix", "virtual", "cable output", "monitor"];
 
+function isBareDefaultLabel(device) {
+  const id = (device?.deviceId || "").toLowerCase();
+  if (id !== "default" && id !== "communications") return false;
+  const label = (device?.label || "").trim().toLowerCase();
+  return !label || label === "default" || label === "communications";
+}
+
 function scoreAudioDevice(device) {
   const label = (device.label || "").toLowerCase();
   let score = 0;
 
+  if (isBareDefaultLabel(device)) score -= 50;
   if (device.deviceId === "communications") score += 20;
   if (device.deviceId === "default") score += 10;
   if (preferredKeywords.some((keyword) => label.includes(keyword))) score += 25;
@@ -49,7 +57,7 @@ export async function chooseBestAudioInputDevice() {
     const preferredDevice = audioInputDevices.find(
       (device) => device.deviceId === preferredDeviceId
     );
-    if (preferredDevice) return preferredDevice;
+    if (preferredDevice && !isBareDefaultLabel(preferredDevice)) return preferredDevice;
   }
 
   return audioInputDevices

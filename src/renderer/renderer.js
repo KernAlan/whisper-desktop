@@ -14,10 +14,19 @@ import {
 } from "./core/error-utils.js";
 
 const MIN_RECORDING_DURATION_MS = 100;
+const DEVICE_CHANGE_DEBOUNCE_MS = 450;
+const BUSY_RECORDER_STATES = new Set([
+  STATES.ARMING,
+  STATES.RECORDING,
+  STATES.TRANSCRIBING,
+  STATES.PASTING,
+]);
 let controller;
 let wakeController;
 let runtimeConfig = null;
 let wakeRuntimeStatus = { enabled: false, armed: false };
+let deviceChangeTimer = null;
+let pendingDeviceRefresh = false;
 const pendingTargetContexts = new Map();
 
 function updateStatus(message, color) {
@@ -130,6 +139,7 @@ function applyRuntimeConfig(config) {
     controller.setPreviewIntervalMs(config.previewIntervalMs);
     controller.setDoneHideWindowMs(config.doneHideWindowMs);
     controller.setDictationMode(config.dictationMode);
+    controller.setMicIdleReleaseMs(config.micIdleReleaseMs);
   }
   if (wakeController && typeof config.wakePhraseEnabled === "boolean") {
     wakeController.setEnabled(config.wakePhraseEnabled).catch((error) => {
@@ -296,19 +306,45 @@ async function renderHistoryPanel() {
   }
 }
 
-async function refreshMicSelection({ requestAccess = true } = {}) {
+async function refreshMicSelection({ requestAccess = true, silentIfUnchanged = false } = {}) {
   if (!controller) return { ok: false, error: "not initialized" };
   try {
     if (requestAccess) {
       await controller.requestMicrophoneAccess();
     }
+    const previousDevice = controller.audioEngine.getActiveDevice();
     const device = await controller.audioEngine.refreshDeviceSelection();
     if (!device) {
+      await controller.audioEngine.releaseStream?.();
       updateStatus("No microphone found", "red");
       return { ok: false, error: "No microphone found" };
     }
-    updateStatus(`Mic selected (${device.label})`, "black");
-    updateRecoveryActions(null);
+    const changed =
+      device.id !== previousDevice.id || device.label !== previousDevice.label;
+    if (
+      changed &&
+      controller.audioEngine.hasLiveStream?.() &&
+      !BUSY_RECORDER_STATES.has(controller.getState())
+    ) {
+      await controller.audioEngine.releaseStream();
+    }
+    if (silentIfUnchanged && !changed) {
+      if (
+        wakeController?.enabled &&
+        !wakeController.armed &&
+        !BUSY_RECORDER_STATES.has(controller.getState())
+      ) {
+        const wakeStatus = await wakeController.rearm();
+        if (wakeStatus?.error) {
+          sendDiagnostics({ type: "wake-status", status: "error", error: wakeStatus.error });
+        }
+      }
+      return { ok: true, label: device.label, deviceId: device.id, unchanged: true };
+    }
+    if (!BUSY_RECORDER_STATES.has(controller.getState())) {
+      updateStatus(`Mic selected (${device.label})`, "black");
+      updateRecoveryActions(null);
+    }
     sendDiagnostics({
       type: "mic-refresh",
       status: "ok",
@@ -317,7 +353,7 @@ async function refreshMicSelection({ requestAccess = true } = {}) {
     });
     if (
       wakeController?.enabled &&
-      ![STATES.ARMING, STATES.RECORDING, STATES.TRANSCRIBING, STATES.PASTING].includes(controller.getState())
+      !BUSY_RECORDER_STATES.has(controller.getState())
     ) {
       const wakeStatus = await wakeController.rearm();
       if (wakeStatus?.error) {
@@ -328,13 +364,15 @@ async function refreshMicSelection({ requestAccess = true } = {}) {
   } catch (error) {
     const errorText = formatError(error);
     console.error(`Mic refresh failed: ${errorText}`);
-    updateStatus(microphoneStatusForError(error), "red");
-    updateRecoveryActions({
-      show: true,
-      retryMic: true,
-      testMic: true,
-      settings: true,
-    });
+    if (!BUSY_RECORDER_STATES.has(controller.getState())) {
+      updateStatus(microphoneStatusForError(error), "red");
+      updateRecoveryActions({
+        show: true,
+        retryMic: true,
+        testMic: true,
+        settings: true,
+      });
+    }
     sendDiagnostics({ type: "mic-refresh", status: "error", error: serializeError(error) });
     return { ok: false, error: errorText };
   }
@@ -404,9 +442,13 @@ async function boot() {
     onDiagnostics: sendDiagnostics,
   });
 
+  const requestMicrophoneAccess = isMac
+    ? () => window.electronAPI.requestMicrophoneAccess()
+    : async () => true;
+
   wakeController = new WakeController({
     audioEngine,
-    requestMicrophoneAccess: () => window.electronAPI.requestMicrophoneAccess(),
+    requestMicrophoneAccess,
     startWakeWord: (options) => window.electronAPI.startWakeWord(options),
     stopWakeWord: () => window.electronAPI.stopWakeWord(),
     sendWakeWordFrame: (frame) => window.electronAPI.sendWakeWordFrame(frame),
@@ -458,7 +500,9 @@ async function boot() {
     scheduleHideWindow: (delayMs) => window.electronAPI.scheduleHideWindow(delayMs),
     cancelHideWindow: () => window.electronAPI.cancelHideWindow(),
     focusRestoreDelayMs: isMac ? 180 : 60,
-    requestMicrophoneAccess: () => window.electronAPI.requestMicrophoneAccess(),
+    micIdleReleaseMs: runtimeConfig.micIdleReleaseMs,
+    shouldKeepStreamOpen: () => Boolean(wakeController?.enabled),
+    requestMicrophoneAccess,
     transcribeAudio: (arrayBuffer) => window.electronAPI.transcribeAudio(arrayBuffer),
     transcribePreview: (arrayBuffer) => window.electronAPI.transcribePreview(arrayBuffer),
     transcribeCheckpoint: (arrayBuffer, options) => window.electronAPI.transcribeCheckpoint(arrayBuffer, options),
@@ -475,12 +519,23 @@ async function boot() {
     updatePreview,
     updateRecoveryActions,
     onDiagnostics: sendDiagnostics,
-    onStateChange: (state, detail) => wakeController.handleRecorderState(state, STATES, detail),
+    onStateChange: async (state, detail) => {
+      await wakeController.handleRecorderState(state, STATES, detail);
+      if (pendingDeviceRefresh && !BUSY_RECORDER_STATES.has(state)) {
+        pendingDeviceRefresh = false;
+        refreshMicSelection({ requestAccess: false, silentIfUnchanged: true }).catch((error) => {
+          console.error(`Deferred mic refresh failed: ${formatError(error)}`);
+        });
+      }
+    },
   });
   controller.setPreviewIntervalMs(runtimeConfig.previewIntervalMs);
   controller.setDictationMode(runtimeConfig.dictationMode);
+  controller.setMicIdleReleaseMs(runtimeConfig.micIdleReleaseMs);
 
   window.addEventListener("beforeunload", () => {
+    clearTimeout(deviceChangeTimer);
+    deviceChangeTimer = null;
     wakeController?.disarm().catch(() => {});
     const release = controller.audioEngine.releaseStream?.();
     if (release && typeof release.catch === "function") {
@@ -664,15 +719,29 @@ async function boot() {
   });
 
   window.electronAPI.onAppResume?.(() => {
-    if (controller.getState() === STATES.RECORDING) return;
-    refreshMicSelection({ requestAccess: false }).catch((error) => {
+    controller.audioEngine.invalidateDeviceCache?.();
+    if (BUSY_RECORDER_STATES.has(controller.getState())) {
+      pendingDeviceRefresh = true;
+      return;
+    }
+    refreshMicSelection({ requestAccess: false, silentIfUnchanged: true }).catch((error) => {
       console.error(`Resume refresh failed: ${formatError(error)}`);
     });
   });
 
   navigator.mediaDevices?.addEventListener?.("devicechange", () => {
-    if (controller.getState() === STATES.RECORDING) return;
-    refreshMicSelection({ requestAccess: false });
+    controller.audioEngine.invalidateDeviceCache?.();
+    clearTimeout(deviceChangeTimer);
+    deviceChangeTimer = setTimeout(() => {
+      deviceChangeTimer = null;
+      if (BUSY_RECORDER_STATES.has(controller.getState())) {
+        pendingDeviceRefresh = true;
+        return;
+      }
+      refreshMicSelection({ requestAccess: false, silentIfUnchanged: true }).catch((error) => {
+        console.error(`Device change refresh failed: ${formatError(error)}`);
+      });
+    }, DEVICE_CHANGE_DEBOUNCE_MS);
   });
 
   window.electronAPI.onRefreshMic(async () => {

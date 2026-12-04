@@ -531,6 +531,7 @@ function getRuntimeConfigPayload() {
     clipboardRestoreDelayMs: runtimeSettings.clipboardRestoreDelayMs,
     pasteChunkChars: runtimeSettings.pasteChunkChars,
     pasteChunkDelayMs: runtimeSettings.pasteChunkDelayMs,
+    micIdleReleaseMs: runtimeSettings.micIdleReleaseMs,
     wakePhraseEnabled: runtimeSettings.wakePhraseEnabled,
     dictionaryTerms: dictionaryService.list(),
     apiKeyOk: Boolean(activeApiKey),

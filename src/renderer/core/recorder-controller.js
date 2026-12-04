@@ -41,6 +41,8 @@ export class RecorderController {
     segmentSilenceMs = 700,
     segmentMonitorMs = 100,
     wakeInitialTimeoutMs = 8000,
+    micIdleReleaseMs = 0,
+    shouldKeepStreamOpen = null,
   }) {
     this.audioEngine = audioEngine;
     this.minRecordingDurationMs = minRecordingDurationMs;
@@ -86,6 +88,7 @@ export class RecorderController {
     this.processingStatusTimer = null;
     this.recordingStartedAt = 0;
     this.processingStartedAt = 0;
+    this.usedWarmStream = false;
     this.previewText = "";
     this.previewPartCount = 0;
     this.previewFailureCount = 0;
@@ -102,6 +105,9 @@ export class RecorderController {
     this.segmentMaxMs = segmentMaxMs;
     this.segmentSilenceMs = segmentSilenceMs;
     this.segmentMonitorMs = segmentMonitorMs;
+    this.micIdleReleaseMs = Number.isFinite(micIdleReleaseMs) && micIdleReleaseMs >= 0 ? micIdleReleaseMs : 0;
+    this.shouldKeepStreamOpen = typeof shouldKeepStreamOpen === "function" ? shouldKeepStreamOpen : null;
+    this.micIdleReleaseTimer = null;
     this.segmentStartedAt = 0;
     this.segmentSilenceStartedAt = 0;
     this.segmentMonitorTimer = null;
@@ -143,6 +149,12 @@ export class RecorderController {
   setDictationMode(value) {
     if (value === "fast" || value === "polished") {
       this.dictationMode = value;
+    }
+  }
+
+  setMicIdleReleaseMs(value) {
+    if (Number.isFinite(value) && value >= 0) {
+      this.micIdleReleaseMs = value;
     }
   }
 
@@ -201,12 +213,19 @@ export class RecorderController {
       this.targetContext = targetContext && typeof targetContext === "object" ? targetContext : null;
       this.targetCaptureId = String(targetCaptureId || "");
       this.targetContextPending = Boolean(this.targetCaptureId && !this.targetContext);
-      if (this.cancelHideWindow) {
-        await this.cancelHideWindow();
-      }
+      this._cancelIdleStreamRelease();
+      const hideCancelPromise = this.cancelHideWindow
+        ? this.cancelHideWindow().catch(() => {})
+        : null;
+      const hadLiveStream = Boolean(this.audioEngine.hasLiveStream?.());
+      this.usedWarmStream = hadLiveStream;
       this.stateMachine.transition(STATES.ARMING, "Preparing recording");
+      if (!hadLiveStream) {
+        this.updateStatus("Connecting mic...", "blue");
+      }
       await this.requestMicrophoneAccess();
       const stream = await this.audioEngine.ensureStream();
+      if (hideCancelPromise) await hideCancelPromise;
       this.recordingStream = stream;
       this.recordingStopRequested = false;
       this.segmentSessionId = `session-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -445,7 +464,7 @@ export class RecorderController {
       : 0;
     if (elapsed >= this.segmentMaxMs || (elapsed >= this.segmentMinMs && heldSilence >= this.segmentSilenceMs)) {
       this.segmentRotationPromise = this._rotateSegmentForCheckpoint()
-        .catch((error) => console.error("Checkpoint rotation failed:", error))
+        .catch((error) => console.error(`Checkpoint rotation failed: ${formatError(error)}`))
         .finally(() => {
           this.segmentRotationPromise = null;
         });
@@ -482,12 +501,19 @@ export class RecorderController {
       this.audioChunks = chunks;
       return;
     }
-    this._startMediaRecorderSegment(this.recordingStream);
     const buffer = await new Blob(chunks, { type: "audio/webm" }).arrayBuffer();
-    if (buffer.byteLength < 1000) return;
-    this.totalRecordedBytes += buffer.byteLength;
-    this._queueCheckpoint(buffer, this.segmentIndex);
-    this.segmentIndex += 1;
+    if (buffer.byteLength >= 1000) {
+      this.totalRecordedBytes += buffer.byteLength;
+      this._queueCheckpoint(buffer, this.segmentIndex);
+      this.segmentIndex += 1;
+    }
+    const hasLiveTrack = this.recordingStream
+      ?.getTracks?.()
+      .some((track) => track.readyState === "live");
+    if (!hasLiveTrack && typeof this.audioEngine?.ensureStream === "function") {
+      this.recordingStream = await this.audioEngine.ensureStream({ forceRefresh: true });
+    }
+    this._startMediaRecorderSegment(this.recordingStream);
   }
 
   _queueCheckpoint(arrayBuffer, index) {
@@ -659,7 +685,11 @@ export class RecorderController {
     };
 
     try {
-      await this._releaseAudioStream("recording stop");
+      if (this.micIdleReleaseMs > 0 && this.audioEngine?.hasLiveStream?.()) {
+        this._scheduleIdleStreamRelease("idle after recording");
+      } else {
+        await this._releaseAudioStream("recording stop");
+      }
       this.stateMachine.transition(STATES.TRANSCRIBING, "Transcribing");
       this.updateStatus("Transcribing...", "blue");
       this.updateRecoveryActions({
@@ -677,6 +707,9 @@ export class RecorderController {
       bytes = this.totalRecordedBytes + arrayBuffer.byteLength;
 
       if (bytes < 1000) {
+        if (this.usedWarmStream) {
+          await this._releaseAudioStream("empty audio on warm stream");
+        }
         keepWindowVisible = true;
         this.updateStatus("No audio captured, try again", "red");
         this.updatePreview("No audio was captured. Check the selected microphone or try a longer recording.", {
@@ -1495,12 +1528,35 @@ export class RecorderController {
   }
 
   async _releaseAudioStream(reason) {
+    this._cancelIdleStreamRelease();
     if (!this.audioEngine || typeof this.audioEngine.releaseStream !== "function") return;
     try {
       await this.audioEngine.releaseStream();
     } catch (error) {
       console.warn(`Failed to release microphone stream (${reason}):`, error);
     }
+  }
+
+  _cancelIdleStreamRelease() {
+    if (this.micIdleReleaseTimer) {
+      clearTimeout(this.micIdleReleaseTimer);
+      this.micIdleReleaseTimer = null;
+    }
+  }
+
+  _scheduleIdleStreamRelease(reason = "idle timeout") {
+    this._cancelIdleStreamRelease();
+    if (!this.micIdleReleaseMs || this.micIdleReleaseMs <= 0) {
+      return this._releaseAudioStream(reason);
+    }
+    this.micIdleReleaseTimer = setTimeout(() => {
+      this.micIdleReleaseTimer = null;
+      const state = this.getState();
+      if (state === STATES.RECORDING || state === STATES.ARMING) return;
+      if (this.shouldKeepStreamOpen?.()) return;
+      this._releaseAudioStream(reason).catch(() => {});
+    }, this.micIdleReleaseMs);
+    this.micIdleReleaseTimer.unref?.();
   }
 
   _beginPipeline() {

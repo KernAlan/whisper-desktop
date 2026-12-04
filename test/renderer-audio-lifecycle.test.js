@@ -510,3 +510,202 @@ test("RecorderController trims a clipped close phrase only when the detector sto
   // The hotkey tells us nothing about what was said, so "Stop." stays.
   assert.equal(await pasteAfterStop({ closePhrase: false }), "Take all the items home. Stop.");
 });
+
+test("AudioEngine caches device choice and disables software AEC for headsets", async () => {
+  const { AudioEngine } = await import("../src/renderer/core/audio-engine.js");
+  const constraintsSeen = [];
+  let chooseCalls = 0;
+  let currentLabel = "Default - Headset (soundcore Q20i) (Bluetooth)";
+  const restore = installBrowserAudioStubs({
+    getUserMedia: async (constraints) => {
+      constraintsSeen.push(constraints);
+      return createStream(createTrack(), currentLabel);
+    },
+    AudioContext: createAudioContextClass(),
+  });
+
+  try {
+    const engine = new AudioEngine({
+      chooseDevice: async () => {
+        chooseCalls += 1;
+        return { deviceId: "default", label: currentLabel };
+      },
+      setPreferredDeviceId: () => {},
+      onDiagnostics: () => {},
+    });
+
+    await engine.refreshDeviceSelection();
+    assert.equal(chooseCalls, 1);
+
+    await engine.ensureStream();
+    assert.equal(chooseCalls, 1);
+    assert.equal(constraintsSeen[0].audio.echoCancellation, false);
+
+    currentLabel = "Desk Microphone";
+    engine.invalidateDeviceCache();
+    await engine.ensureStream({ forceRefresh: true });
+    assert.equal(chooseCalls, 2);
+    assert.equal(constraintsSeen[1].audio.echoCancellation, true);
+
+    await engine.releaseStream();
+  } finally {
+    restore();
+  }
+});
+
+test("chooseBestAudioInputDevice ignores bare Default when a named headset exists", async () => {
+  const { chooseBestAudioInputDevice } = await import("../src/renderer/core/device-manager.js");
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const previousLocalStorage = globalThis.localStorage;
+
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      mediaDevices: {
+        enumerateDevices: async () => [
+          { kind: "audioinput", deviceId: "default", label: "Default" },
+          { kind: "audioinput", deviceId: "q20i-id", label: "Headset (soundcore Q20i) (Bluetooth)" },
+        ],
+      },
+    },
+  });
+  globalThis.localStorage = {
+    getItem: () => "default",
+    setItem: () => {},
+  };
+
+  try {
+    const chosen = await chooseBestAudioInputDevice();
+    assert.equal(chosen.deviceId, "q20i-id");
+  } finally {
+    if (previousNavigator) {
+      Object.defineProperty(globalThis, "navigator", previousNavigator);
+    } else {
+      delete globalThis.navigator;
+    }
+    globalThis.localStorage = previousLocalStorage;
+  }
+});
+
+test("RecorderController keeps a live mic warm across rapid dictations and releases when idle", async () => {
+  const { RecorderController, STATES } = await import("../src/renderer/core/recorder-controller.js");
+  const previousMediaRecorder = globalThis.MediaRecorder;
+  let ensureStreamCalls = 0;
+  let releaseCalls = 0;
+  let live = false;
+
+  class FakeMediaRecorder {
+    constructor(stream) {
+      this.stream = stream;
+      this.state = "inactive";
+    }
+    start() {
+      this.state = "recording";
+    }
+    requestData() {}
+    stop() {
+      this.state = "inactive";
+      this.ondataavailable?.({ data: new Blob([new Uint8Array(1500)]) });
+      this.onstop?.();
+    }
+  }
+  globalThis.MediaRecorder = FakeMediaRecorder;
+
+  try {
+    const controller = new RecorderController(createControllerDeps({
+      micIdleReleaseMs: 40,
+      audioEngine: {
+        hasLiveStream() {
+          return live;
+        },
+        async ensureStream() {
+          if (!live) {
+            ensureStreamCalls += 1;
+            live = true;
+          }
+          return { getTracks: () => [{ readyState: "live" }] };
+        },
+        async releaseStream() {
+          live = false;
+          releaseCalls += 1;
+        },
+      },
+    }));
+
+    await controller.startRecording();
+    assert.equal(ensureStreamCalls, 1);
+    controller.stopRecording();
+    await waitFor(() => assert.equal(controller.getState(), STATES.IDLE));
+    assert.equal(releaseCalls, 0);
+
+    await controller.startRecording();
+    assert.equal(ensureStreamCalls, 1);
+    controller.stopRecording();
+    await waitFor(() => assert.equal(controller.getState(), STATES.IDLE));
+
+    await waitFor(() => assert.equal(releaseCalls, 1), 500);
+  } finally {
+    globalThis.MediaRecorder = previousMediaRecorder;
+  }
+});
+
+test("RecorderController re-acquires a dropped stream during checkpoint rotation without losing the segment", async () => {
+  const { RecorderController, STATES } = await import("../src/renderer/core/recorder-controller.js");
+  const previousMediaRecorder = globalThis.MediaRecorder;
+  let trackReadyState = "live";
+  let ensureStreamCalls = 0;
+  const checkpointBuffers = [];
+
+  class FakeMediaRecorder {
+    constructor(stream) {
+      this.stream = stream;
+      this.state = "inactive";
+    }
+    start() {
+      if (!this.stream.getTracks().some((t) => t.readyState === "live")) {
+        throw new Error("no live tracks");
+      }
+      this.state = "recording";
+    }
+    requestData() {}
+    stop() {
+      this.state = "inactive";
+      this.ondataavailable?.({ data: new Blob([new Uint8Array(1500)]) });
+      this.onstop?.();
+    }
+  }
+  globalThis.MediaRecorder = FakeMediaRecorder;
+
+  try {
+    const controller = new RecorderController(createControllerDeps({
+      audioEngine: {
+        hasLiveStream: () => trackReadyState === "live",
+        async ensureStream() {
+          ensureStreamCalls += 1;
+          trackReadyState = "live";
+          return {
+            getTracks: () => [{ readyState: trackReadyState }],
+          };
+        },
+        async releaseStream() {},
+      },
+      transcribeCheckpoint: async (buffer, options) => {
+        checkpointBuffers.push({ index: options.index, bytes: buffer.byteLength });
+        return { ok: true, text: `part ${options.index}` };
+      },
+    }));
+
+    await controller.startRecording();
+    assert.equal(ensureStreamCalls, 1);
+    trackReadyState = "ended";
+
+    await controller._rotateSegmentForCheckpoint();
+
+    assert.equal(ensureStreamCalls, 2);
+    assert.equal(checkpointBuffers.length, 1);
+    assert.equal(controller.getState(), STATES.RECORDING);
+    await controller.dismissWindowNow();
+  } finally {
+    globalThis.MediaRecorder = previousMediaRecorder;
+  }
+});

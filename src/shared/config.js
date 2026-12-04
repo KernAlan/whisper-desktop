@@ -49,6 +49,7 @@ function loadConfig(env = process.env) {
       clipboardRestoreDelayMs: toMs(env.APP_CLIPBOARD_RESTORE_DELAY_MS, 120),
       pasteChunkChars: toInt(env.APP_PASTE_CHUNK_CHARS, 1500),
       pasteChunkDelayMs: toMs(env.APP_PASTE_CHUNK_DELAY_MS, 80),
+      micIdleReleaseMs: Math.max(0, toInt(env.APP_MIC_IDLE_RELEASE_MS, 20000)),
       wakePhraseEnabled: toBool(env.APP_WAKE_PHRASE_ENABLED, false),
       // Escape hatch for the persistent PowerShell worker that sends the paste
       // keystroke. Set APP_POWERSHELL_WORKER=false to go back to spawning a

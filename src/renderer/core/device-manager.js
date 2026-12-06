@@ -1,13 +1,7 @@
+import { isBluetoothLabel } from "./audio-engine.js";
+
 const PREFERRED_DEVICE_STORAGE_KEY = "preferredAudioInputDeviceId";
-const preferredKeywords = [
-  "headset",
-  "hands-free",
-  "bluetooth",
-  "airpods",
-  "buds",
-  "microphone",
-  "mic",
-];
+const preferredKeywords = ["microphone", "mic", "usb", "array", "webcam", "camera"];
 const avoidKeywords = ["stereo mix", "virtual", "cable output", "monitor"];
 
 function isBareDefaultLabel(device) {
@@ -17,15 +11,17 @@ function isBareDefaultLabel(device) {
   return !label || label === "default" || label === "communications";
 }
 
+// Prefer any wired, USB or built-in mic over a Bluetooth headset mic. Using the
+// headset mic forces the headphones out of stereo, so it is the last resort.
 function scoreAudioDevice(device) {
   const label = (device.label || "").toLowerCase();
   let score = 0;
 
-  if (isBareDefaultLabel(device)) score -= 50;
-  if (device.deviceId === "communications") score += 20;
+  // A bare "Default" with no name says nothing about the real device.
+  if (isBareDefaultLabel(device)) score -= 100;
   if (device.deviceId === "default") score += 10;
   if (preferredKeywords.some((keyword) => label.includes(keyword))) score += 25;
-  if (label.includes("hands-free")) score += 10;
+  if (isBluetoothLabel(label)) score -= 60;
   if (avoidKeywords.some((keyword) => label.includes(keyword))) score -= 40;
 
   return score;
@@ -47,6 +43,15 @@ function setPreferredDeviceId(deviceId) {
   }
 }
 
+function isUsableNonBluetooth(device) {
+  const label = (device?.label || "").toLowerCase();
+  return (
+    !isBareDefaultLabel(device) &&
+    !isBluetoothLabel(label) &&
+    !avoidKeywords.some((keyword) => label.includes(keyword))
+  );
+}
+
 export async function chooseBestAudioInputDevice() {
   const devices = await navigator.mediaDevices.enumerateDevices();
   const audioInputDevices = devices.filter((device) => device.kind === "audioinput");
@@ -57,7 +62,15 @@ export async function chooseBestAudioInputDevice() {
     const preferredDevice = audioInputDevices.find(
       (device) => device.deviceId === preferredDeviceId
     );
-    if (preferredDevice && !isBareDefaultLabel(preferredDevice)) return preferredDevice;
+    // The stored id is written automatically, not picked by hand, so a
+    // Bluetooth headset mic must not stick once a better mic is plugged in.
+    if (
+      preferredDevice &&
+      !isBareDefaultLabel(preferredDevice) &&
+      !(isBluetoothLabel(preferredDevice.label) && audioInputDevices.some(isUsableNonBluetooth))
+    ) {
+      return preferredDevice;
+    }
   }
 
   return audioInputDevices

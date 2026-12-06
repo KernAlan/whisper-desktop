@@ -709,3 +709,93 @@ test("RecorderController re-acquires a dropped stream during checkpoint rotation
     globalThis.MediaRecorder = previousMediaRecorder;
   }
 });
+
+test("chooseBestAudioInputDevice prefers a wired mic over a stored Bluetooth headset", async () => {
+  const { chooseBestAudioInputDevice } = await import("../src/renderer/core/device-manager.js");
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const previousLocalStorage = globalThis.localStorage;
+
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      mediaDevices: {
+        enumerateDevices: async () => [
+          { kind: "audioinput", deviceId: "default", label: "Default - Headset (soundcore Q20i) (Bluetooth)" },
+          { kind: "audioinput", deviceId: "q20i-id", label: "Headset (soundcore Q20i) (Bluetooth)" },
+          { kind: "audioinput", deviceId: "usb-id", label: "Microphone (USB Audio Device)" },
+        ],
+      },
+    },
+  });
+  globalThis.localStorage = { getItem: () => "default", setItem: () => {} };
+
+  try {
+    const chosen = await chooseBestAudioInputDevice();
+    assert.equal(chosen.deviceId, "usb-id");
+  } finally {
+    if (previousNavigator) {
+      Object.defineProperty(globalThis, "navigator", previousNavigator);
+    } else {
+      delete globalThis.navigator;
+    }
+    globalThis.localStorage = previousLocalStorage;
+  }
+});
+
+test("RecorderController closes a Bluetooth mic as soon as recording stops", async () => {
+  const { RecorderController, STATES } = await import("../src/renderer/core/recorder-controller.js");
+  const previousMediaRecorder = globalThis.MediaRecorder;
+  let releaseCalls = 0;
+  let live = false;
+
+  class FakeMediaRecorder {
+    constructor(stream) {
+      this.stream = stream;
+      this.state = "inactive";
+    }
+    start() {
+      this.state = "recording";
+    }
+    requestData() {}
+    stop() {
+      this.state = "inactive";
+      this.ondataavailable?.({ data: new Blob([new Uint8Array(1500)]) });
+      this.onstop?.();
+    }
+  }
+  globalThis.MediaRecorder = FakeMediaRecorder;
+
+  try {
+    const controller = new RecorderController(createControllerDeps({
+      micIdleReleaseMs: 20000,
+      audioEngine: {
+        hasLiveStream: () => live,
+        isBluetoothActive: () => true,
+        async ensureStream() {
+          live = true;
+          return { getTracks: () => [{ readyState: "live" }] };
+        },
+        async releaseStream() {
+          live = false;
+          releaseCalls += 1;
+        },
+      },
+    }));
+
+    await controller.startRecording();
+    controller.stopRecording();
+    await waitFor(() => assert.equal(controller.getState(), STATES.IDLE));
+    assert.equal(releaseCalls, 1);
+    assert.equal(live, false);
+  } finally {
+    globalThis.MediaRecorder = previousMediaRecorder;
+  }
+});
+
+test("isBluetoothLabel recognizes Windows Bluetooth endpoint names", async () => {
+  const { isBluetoothLabel } = await import("../src/renderer/core/audio-engine.js");
+  assert.equal(isBluetoothLabel("Default - Headset (soundcore Q20i) (Bluetooth)"), true);
+  assert.equal(isBluetoothLabel("Headset Microphone (Bose Revolve II SoundLink Hands-Free AG Audio)"), true);
+  assert.equal(isBluetoothLabel("Microphone (Realtek(R) Audio)"), false);
+  assert.equal(isBluetoothLabel("Microphone (USB Audio Device)"), false);
+});

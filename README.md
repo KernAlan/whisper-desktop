@@ -225,6 +225,7 @@ Packages for your platform land in `dist`. The build bundles the small Apache-2.
 
 - Check the terminal logs first. Most failures show up there with a reason.
 - If Windows grabs the wrong Bluetooth microphone, just start speaking once after connecting; the app refreshes its mic selection when devices change.
+- Bluetooth headphones can't play stereo music and use their own mic at the same time, so Windows switches them to "Headset" mode while you dictate. The app prefers any wired, USB or built-in mic so your headphones stay in stereo, and when the headset mic is the only one it closes it the moment you stop talking. To stop Windows lowering your music during dictation, set Sound settings > More sound settings > Communications to "Do nothing".
 - If the CLI can't connect, the app probably isn't running (`npm start` or `npm run dev`).
 - Transcription errors usually mean the Groq API key is missing or wrong.
 

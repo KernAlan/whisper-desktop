@@ -14,6 +14,13 @@ function isHeadsetLabel(label = "") {
   );
 }
 
+// A classic Bluetooth headset cannot carry stereo music (A2DP) and its mic
+// (HFP) at once: opening the mic flips Windows to the "Headset" endpoint and
+// music drops to mono phone quality until the mic is closed again.
+export function isBluetoothLabel(label = "") {
+  return /bluetooth|hands-free|\bAG Audio\b/i.test(String(label || ""));
+}
+
 function createAudioConstraints(deviceId, label = "") {
   // Bluetooth HFP headsets already run echo cancellation in hardware; disabling
   // WebRTC's software AEC avoids a render-loopback tap across A2DP/HFP switches.
@@ -219,6 +226,15 @@ export class AudioEngine {
     processor.disconnect?.();
     mute.disconnect?.();
     this.pcmTap = null;
+  }
+
+  isBluetoothActive() {
+    const label =
+      this.activeStream?.getAudioTracks?.()[0]?.label ||
+      this.activeDevice?.label ||
+      this.cachedSelectedDevice?.label ||
+      "";
+    return isBluetoothLabel(label);
   }
 
   getActiveDevice() {

@@ -42,6 +42,7 @@ export class RecorderController {
     segmentMonitorMs = 100,
     wakeInitialTimeoutMs = 8000,
     micIdleReleaseMs = 0,
+    firstAudioTimeoutMs = 3000,
     shouldKeepStreamOpen = null,
   }) {
     this.audioEngine = audioEngine;
@@ -108,6 +109,8 @@ export class RecorderController {
     this.micIdleReleaseMs = Number.isFinite(micIdleReleaseMs) && micIdleReleaseMs >= 0 ? micIdleReleaseMs : 0;
     this.shouldKeepStreamOpen = typeof shouldKeepStreamOpen === "function" ? shouldKeepStreamOpen : null;
     this.micIdleReleaseTimer = null;
+    this.awaitingFirstAudio = false;
+    this.firstAudioTimeoutMs = Number.isFinite(firstAudioTimeoutMs) && firstAudioTimeoutMs > 0 ? firstAudioTimeoutMs : 3000;
     this.segmentStartedAt = 0;
     this.segmentSilenceStartedAt = 0;
     this.segmentMonitorTimer = null;
@@ -214,6 +217,7 @@ export class RecorderController {
       this.targetCaptureId = String(targetCaptureId || "");
       this.targetContextPending = Boolean(this.targetCaptureId && !this.targetContext);
       this._cancelIdleStreamRelease();
+      const startRequestedAt = Date.now();
       const hideCancelPromise = this.cancelHideWindow
         ? this.cancelHideWindow().catch(() => {})
         : null;
@@ -224,7 +228,8 @@ export class RecorderController {
         this.updateStatus("Connecting mic...", "blue");
       }
       await this.requestMicrophoneAccess();
-      const stream = await this.audioEngine.ensureStream();
+      const stream = await this.audioEngine.ensureStream({ waitForGraph: false });
+      const streamMs = Date.now() - startRequestedAt;
       if (hideCancelPromise) await hideCancelPromise;
       this.recordingStream = stream;
       this.recordingStopRequested = false;
@@ -244,11 +249,28 @@ export class RecorderController {
       this.recordingStartedAt = Date.now();
       this._startMediaRecorderSegment(stream);
       this.stateMachine.transition(STATES.RECORDING, "Recording");
-      if (this.mode === "command") {
-        const chars = this.selectedText.length;
-        this.updateStatus(chars ? `Command mode (${chars} selected chars)` : "Command mode (no selection)", chars ? "red" : "blue");
+      // The recorder is already capturing. On a cold mic, keep "Connecting
+      // mic..." until the first sound arrives, so the red light means speech
+      // is reaching the recorder.
+      this.awaitingFirstAudio = !hadLiveStream && typeof this.audioEngine.waitForFirstAudio === "function";
+      if (this.awaitingFirstAudio) {
+        Promise.resolve(this.audioEngine.waitForFirstAudio(stream, this.firstAudioTimeoutMs))
+          .catch(() => false)
+          .then((heard) => {
+            this.onDiagnostics({
+              type: "mic-start",
+              warm: false,
+              streamMs,
+              firstSoundMs: Date.now() - startRequestedAt,
+              heard: Boolean(heard),
+            });
+            if (!this.awaitingFirstAudio || this.recordingStream !== stream) return;
+            this.awaitingFirstAudio = false;
+            if (this.getState() === STATES.RECORDING) this._showRecordingStarted();
+          });
       } else {
-        this.updateStatus("Recording...", "red");
+        this.onDiagnostics({ type: "mic-start", warm: hadLiveStream, streamMs });
+        this._showRecordingStarted();
       }
       this.updatePreview("", {
         mode: this.mode,
@@ -282,6 +304,15 @@ export class RecorderController {
         dismiss: true,
       });
       this.stateMachine.transition(STATES.ERROR, status);
+    }
+  }
+
+  _showRecordingStarted() {
+    if (this.mode === "command") {
+      const chars = this.selectedText.length;
+      this.updateStatus(chars ? `Command mode (${chars} selected chars)` : "Command mode (no selection)", chars ? "red" : "blue");
+    } else {
+      this.updateStatus("Recording...", "red");
     }
   }
 
@@ -342,6 +373,7 @@ export class RecorderController {
   stopRecording({ closePhrase = false } = {}) {
     if (this.getState() !== STATES.RECORDING || this.recordingStopRequested) return false;
     this.recordingStopRequested = true;
+    this.awaitingFirstAudio = false;
     // Remembered for the transcript cleanup: the detector fired, so whatever
     // trails the transcript is its mangled spelling of "Stop Whisper".
     this.closePhraseStop = Boolean(closePhrase);
@@ -518,7 +550,7 @@ export class RecorderController {
       ?.getTracks?.()
       .some((track) => track.readyState === "live");
     if (!hasLiveTrack && typeof this.audioEngine?.ensureStream === "function") {
-      this.recordingStream = await this.audioEngine.ensureStream({ forceRefresh: true });
+      this.recordingStream = await this.audioEngine.ensureStream({ forceRefresh: true, waitForGraph: false });
     }
     this._startMediaRecorderSegment(this.recordingStream);
   }
@@ -650,7 +682,7 @@ export class RecorderController {
   }
 
   updateRecordingStatus() {
-    if (this.getState() !== STATES.RECORDING) return;
+    if (this.getState() !== STATES.RECORDING || this.awaitingFirstAudio) return;
     const elapsed = this._formatDuration(Date.now() - this.recordingStartedAt);
     if (this.mode === "command") {
       const chars = this.selectedText.length;

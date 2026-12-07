@@ -37,6 +37,30 @@ function createAudioConstraints(deviceId, label = "") {
   return { audio: audioOptions };
 }
 
+// The analyser only reads the mic, so the context needs no speakers. A silent
+// sink keeps it from opening the default output, which on a Bluetooth headset
+// is the endpoint Windows is switching from A2DP to HFP as the mic opens.
+function createAnalysisContext() {
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  try {
+    return new AudioContextClass({ sinkId: { type: "none" } });
+  } catch {
+    return new AudioContextClass();
+  }
+}
+
+function frameHasSound(frame) {
+  const frames = Number(frame?.numberOfFrames) || 0;
+  if (!frames || typeof frame.copyTo !== "function") return true;
+  try {
+    const samples = new Float32Array(frames);
+    frame.copyTo(samples, { planeIndex: 0, format: "f32-planar" });
+    return samples.some((value) => value !== 0);
+  } catch {
+    return true;
+  }
+}
+
 export class AudioEngine {
   constructor({ chooseDevice, setPreferredDeviceId, onDiagnostics }) {
     this.chooseDevice = chooseDevice;
@@ -50,6 +74,8 @@ export class AudioEngine {
     this.activeDevice = null;
     this.cachedSelectedDevice = null;
     this.ensureStreamPromise = null;
+    this.graphPromise = null;
+    this.firstAudioProbes = new Set();
   }
 
   invalidateDeviceCache() {
@@ -78,8 +104,12 @@ export class AudioEngine {
     return this.activeDevice;
   }
 
-  async ensureStream({ forceRefresh = false } = {}) {
+  // waitForGraph: false returns as soon as the mic delivers a stream, and
+  // builds the analyser in the background. Recording needs only the stream;
+  // the waveform and silence detection tolerate a missing analyser.
+  async ensureStream({ forceRefresh = false, waitForGraph = true } = {}) {
     if (!forceRefresh && this.hasLiveStream()) {
+      if (waitForGraph) await this._awaitGraph();
       if (this.audioContext?.state === "suspended" && typeof this.audioContext.resume === "function") {
         await this.audioContext.resume();
       }
@@ -87,21 +117,38 @@ export class AudioEngine {
     }
 
     if (this.ensureStreamPromise) {
-      if (!forceRefresh) return this.ensureStreamPromise;
+      if (!forceRefresh) {
+        const stream = await this.ensureStreamPromise;
+        if (waitForGraph) await this._awaitGraph();
+        return stream;
+      }
       await this.ensureStreamPromise.catch(() => {});
     }
 
     this.ensureStreamPromise = this._openStream({ forceRefresh }).finally(() => {
       this.ensureStreamPromise = null;
     });
-    return this.ensureStreamPromise;
+    const stream = await this.ensureStreamPromise;
+    if (waitForGraph) await this._awaitGraph();
+    return stream;
+  }
+
+  // A caller that needs the audio graph (the wake detector's PCM tap) treats
+  // a failed graph as a failed stream, as before the graph moved off the
+  // critical path.
+  async _awaitGraph() {
+    const graph = this.graphPromise;
+    if (!graph) return;
+    try {
+      await graph;
+    } catch (error) {
+      if (this.graphPromise === graph) await this.releaseStream();
+      throw error;
+    }
   }
 
   async _openStream({ forceRefresh = false } = {}) {
     if (!forceRefresh && this.hasLiveStream()) {
-      if (this.audioContext?.state === "suspended" && typeof this.audioContext.resume === "function") {
-        await this.audioContext.resume();
-      }
       return this.activeStream;
     }
 
@@ -150,30 +197,100 @@ export class AudioEngine {
       deviceId: this.activeDevice.id,
     });
 
-    try {
-      if (this.audioContext && this.audioContext.state !== "closed") {
-        await this.audioContext.close();
-      }
-      this.audioContext = new (window.AudioContext || window.webkitAudioContext)();
-      this.analyser = this.audioContext.createAnalyser();
-      const source = this.audioContext.createMediaStreamSource(this.activeStream);
-      this.mediaSource = source;
-      source.connect(this.analyser);
-      if (this.audioContext.state === "suspended") {
-        if (typeof this.audioContext.resume !== "function") {
-          throw new Error("The local audio context could not be resumed.");
-        }
-        await this.audioContext.resume();
-      }
-    } catch (error) {
-      await this.releaseStream();
-      throw error;
-    }
+    const graph = this._buildGraph(this.activeStream);
+    this.graphPromise = graph;
+    graph.catch((error) => {
+      if (this.graphPromise !== graph) return;
+      this.onDiagnostics({
+        type: "mic-graph-error",
+        label: this.activeDevice?.label || "default input",
+        error: serializeError(error),
+      });
+    });
 
     return this.activeStream;
   }
 
+  async _buildGraph(stream) {
+    const previous = this.audioContext;
+    this.audioContext = null;
+    if (previous && previous.state !== "closed") {
+      await previous.close().catch(() => {});
+    }
+    if (this.activeStream !== stream) return;
+
+    const context = createAnalysisContext();
+    this.audioContext = context;
+    const current = () => this.activeStream === stream && this.audioContext === context;
+    try {
+      const analyser = context.createAnalyser();
+      const source = context.createMediaStreamSource(stream);
+      source.connect(analyser);
+      if (context.state === "suspended") {
+        if (typeof context.resume !== "function") {
+          throw new Error("The local audio context could not be resumed.");
+        }
+        await context.resume();
+      }
+      if (!current()) throw new Error("stale audio graph");
+      this.analyser = analyser;
+      this.mediaSource = source;
+    } catch (error) {
+      if (this.audioContext === context) this.audioContext = null;
+      if (context.state !== "closed") await context.close().catch(() => {});
+      if (error?.message === "stale audio graph") return;
+      throw error;
+    }
+  }
+
+  // Resolves true when the stream delivers its first non-silent frame, false
+  // on timeout or when the platform cannot tell. A Bluetooth headset may hand
+  // over a live stream before its hands-free link carries sound.
+  async waitForFirstAudio(stream = this.activeStream, timeoutMs = 3000) {
+    const track = stream?.getAudioTracks?.()[0];
+    if (
+      !track ||
+      typeof track.clone !== "function" ||
+      typeof globalThis.MediaStreamTrackProcessor !== "function"
+    ) {
+      return false;
+    }
+    let clone = null;
+    let reader = null;
+    let timer = null;
+    try {
+      clone = track.clone();
+      // releaseStream stops the probe too: a clone left running would hold a
+      // Bluetooth headset in hands-free mode after the recording ends.
+      this.firstAudioProbes.add(clone);
+      reader = new globalThis.MediaStreamTrackProcessor({ track: clone }).readable.getReader();
+      const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
+      });
+      for (;;) {
+        const result = await Promise.race([reader.read(), timeout]);
+        if (result.timedOut || result.done) return false;
+        const frame = result.value;
+        try {
+          if (frameHasSound(frame)) return true;
+        } finally {
+          frame?.close?.();
+        }
+      }
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+      reader?.cancel?.().catch?.(() => {});
+      clone?.stop?.();
+      this.firstAudioProbes.delete(clone);
+    }
+  }
+
   async releaseStream() {
+    this.graphPromise = null;
+    this.firstAudioProbes.forEach((clone) => clone.stop?.());
+    this.firstAudioProbes.clear();
     this.stopPcmTap();
     if (this.activeStream) {
       this.activeStream.getTracks().forEach((track) => track.stop());

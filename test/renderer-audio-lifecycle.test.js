@@ -799,3 +799,274 @@ test("isBluetoothLabel recognizes Windows Bluetooth endpoint names", async () =>
   assert.equal(isBluetoothLabel("Microphone (Realtek(R) Audio)"), false);
   assert.equal(isBluetoothLabel("Microphone (USB Audio Device)"), false);
 });
+
+test("AudioEngine can hand over the stream before the audio graph is ready", async () => {
+  const { AudioEngine } = await import("../src/renderer/core/audio-engine.js");
+  const track = createTrack();
+  let finishResume;
+  const contextOptions = [];
+  class SlowAudioContext {
+    constructor(options) {
+      contextOptions.push(options);
+      this.state = "suspended";
+    }
+    createAnalyser() {
+      return { fftSize: 2048 };
+    }
+    createMediaStreamSource() {
+      return { connect() {} };
+    }
+    resume() {
+      return new Promise((resolve) => {
+        finishResume = () => {
+          this.state = "running";
+          resolve();
+        };
+      });
+    }
+    async close() {
+      this.state = "closed";
+    }
+  }
+  const restore = installBrowserAudioStubs({
+    getUserMedia: async () => createStream(track),
+    AudioContext: SlowAudioContext,
+  });
+
+  try {
+    const engine = new AudioEngine({
+      chooseDevice: async () => ({ deviceId: "bt", label: "Headset (soundcore Q20i) (Bluetooth)" }),
+      setPreferredDeviceId: () => {},
+      onDiagnostics: () => {},
+    });
+
+    const stream = await engine.ensureStream({ waitForGraph: false });
+    assert.equal(stream.getTracks()[0], track);
+    assert.equal(engine.getAnalyser(), null, "the analyser is still being built");
+    assert.deepEqual(contextOptions[0], { sinkId: { type: "none" } });
+
+    await waitFor(() => assert.equal(typeof finishResume, "function"));
+    finishResume();
+    await waitFor(() => assert.ok(engine.getAnalyser()));
+    assert.equal(track.stopped, false);
+  } finally {
+    restore();
+  }
+});
+
+test("AudioEngine keeps recording when a background audio graph fails", async () => {
+  const { AudioEngine } = await import("../src/renderer/core/audio-engine.js");
+  const track = createTrack();
+  const diagnostics = [];
+  const restore = installBrowserAudioStubs({
+    getUserMedia: async () => createStream(track),
+    AudioContext: createAudioContextClass({ failSource: true }),
+  });
+
+  try {
+    const engine = new AudioEngine({
+      chooseDevice: async () => ({ deviceId: "desk-mic", label: "Desk Mic" }),
+      setPreferredDeviceId: () => {},
+      onDiagnostics: (event) => diagnostics.push(event.type),
+    });
+
+    await engine.ensureStream({ waitForGraph: false });
+    await waitFor(() => assert.ok(diagnostics.includes("mic-graph-error")));
+    assert.equal(track.stopped, false);
+    assert.equal(engine.hasLiveStream(), true);
+    assert.equal(engine.getAnalyser(), null);
+  } finally {
+    restore();
+  }
+});
+
+test("AudioEngine ignores a graph that finishes after the stream was released", async () => {
+  const { AudioEngine } = await import("../src/renderer/core/audio-engine.js");
+  const contexts = [];
+  let finishResume;
+  class SlowAudioContext {
+    constructor() {
+      this.state = "suspended";
+      contexts.push(this);
+    }
+    createAnalyser() {
+      return {};
+    }
+    createMediaStreamSource() {
+      return { connect() {} };
+    }
+    resume() {
+      return new Promise((resolve) => {
+        finishResume = resolve;
+      });
+    }
+    async close() {
+      this.state = "closed";
+    }
+  }
+  const restore = installBrowserAudioStubs({
+    getUserMedia: async () => createStream(createTrack()),
+    AudioContext: SlowAudioContext,
+  });
+
+  try {
+    const engine = new AudioEngine({
+      chooseDevice: async () => ({ deviceId: "desk-mic", label: "Desk Mic" }),
+      setPreferredDeviceId: () => {},
+      onDiagnostics: () => {},
+    });
+    await engine.ensureStream({ waitForGraph: false });
+    await waitFor(() => assert.equal(typeof finishResume, "function"));
+    await engine.releaseStream();
+    finishResume();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(engine.getAnalyser(), null);
+    assert.equal(engine.audioContext, null);
+    assert.equal(contexts[0].state, "closed");
+  } finally {
+    restore();
+  }
+});
+
+function installTrackProcessor(frames) {
+  const previous = globalThis.MediaStreamTrackProcessor;
+  const state = { cancelled: false };
+  globalThis.MediaStreamTrackProcessor = class {
+    constructor() {
+      let index = 0;
+      this.readable = {
+        getReader: () => ({
+          read: () => {
+            if (index < frames.length) {
+              const samples = frames[index++];
+              return Promise.resolve({
+                done: false,
+                value: {
+                  numberOfFrames: samples.length,
+                  copyTo(target) {
+                    target.set(samples);
+                  },
+                  close() {},
+                },
+              });
+            }
+            return new Promise(() => {});
+          },
+          cancel: async () => {
+            state.cancelled = true;
+          },
+        }),
+      };
+    }
+  };
+  return { state, restore: () => { globalThis.MediaStreamTrackProcessor = previous; } };
+}
+
+function createCloneableStream() {
+  const clone = { stopped: false, stop() { this.stopped = true; } };
+  const track = { readyState: "live", label: "Headset", clone: () => clone, stop() {} };
+  return { clone, stream: { getTracks: () => [track], getAudioTracks: () => [track] } };
+}
+
+test("AudioEngine waitForFirstAudio skips silent frames and stops its clone", async () => {
+  const { AudioEngine } = await import("../src/renderer/core/audio-engine.js");
+  const processor = installTrackProcessor([new Float32Array(4), new Float32Array(4), Float32Array.from([0, 0.01, 0, 0])]);
+  try {
+    const engine = new AudioEngine({ chooseDevice: async () => null, setPreferredDeviceId: () => {} });
+    const { clone, stream } = createCloneableStream();
+    assert.equal(await engine.waitForFirstAudio(stream, 1000), true);
+    assert.equal(clone.stopped, true);
+    assert.equal(processor.state.cancelled, true);
+  } finally {
+    processor.restore();
+  }
+});
+
+test("AudioEngine waitForFirstAudio gives up after the timeout", async () => {
+  const { AudioEngine } = await import("../src/renderer/core/audio-engine.js");
+  const processor = installTrackProcessor([new Float32Array(4)]);
+  try {
+    const engine = new AudioEngine({ chooseDevice: async () => null, setPreferredDeviceId: () => {} });
+    const { clone, stream } = createCloneableStream();
+    assert.equal(await engine.waitForFirstAudio(stream, 30), false);
+    assert.equal(clone.stopped, true);
+  } finally {
+    processor.restore();
+  }
+});
+
+test("RecorderController records at once on a cold mic and turns red on the first sound", async () => {
+  const { RecorderController, STATES } = await import("../src/renderer/core/recorder-controller.js");
+  const previousMediaRecorder = globalThis.MediaRecorder;
+  const statuses = [];
+  let recorderStarted = false;
+  let soundArrived;
+  let ensureOptions;
+
+  class FakeMediaRecorder {
+    constructor() {
+      this.state = "inactive";
+    }
+    start() {
+      this.state = "recording";
+      recorderStarted = true;
+    }
+    requestData() {}
+    stop() {
+      this.state = "inactive";
+      this.ondataavailable?.({ data: new Blob([new Uint8Array(1500)]) });
+      this.onstop?.();
+    }
+  }
+  globalThis.MediaRecorder = FakeMediaRecorder;
+
+  try {
+    const controller = new RecorderController(createControllerDeps({
+      updateStatus: (text) => statuses.push(text),
+      audioEngine: {
+        hasLiveStream: () => false,
+        async ensureStream(options) {
+          ensureOptions = options;
+          return { getTracks: () => [{ readyState: "live" }] };
+        },
+        waitForFirstAudio: () => new Promise((resolve) => {
+          soundArrived = resolve;
+        }),
+        async releaseStream() {},
+      },
+    }));
+
+    await controller.startRecording();
+    assert.deepEqual(ensureOptions, { waitForGraph: false });
+    assert.equal(controller.getState(), STATES.RECORDING);
+    assert.equal(recorderStarted, true, "capture starts before the first sound");
+    assert.equal(statuses.at(-1), "Connecting mic...");
+
+    controller.updateRecordingStatus();
+    assert.equal(statuses.at(-1), "Connecting mic...", "the timer does not paint over it");
+
+    soundArrived(true);
+    await waitFor(() => assert.equal(statuses.at(-1), "Recording..."));
+
+    controller.stopRecording();
+    await waitFor(() => assert.equal(controller.getState(), STATES.IDLE));
+  } finally {
+    globalThis.MediaRecorder = previousMediaRecorder;
+  }
+});
+
+test("AudioEngine releaseStream stops a first-audio probe still waiting", async () => {
+  const { AudioEngine } = await import("../src/renderer/core/audio-engine.js");
+  const processor = installTrackProcessor([new Float32Array(4)]);
+  try {
+    const engine = new AudioEngine({ chooseDevice: async () => null, setPreferredDeviceId: () => {} });
+    const { clone, stream } = createCloneableStream();
+    const probe = engine.waitForFirstAudio(stream, 200);
+    probe.catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await engine.releaseStream();
+    assert.equal(clone.stopped, true, "the headset mic is not held open by the probe");
+  } finally {
+    processor.restore();
+  }
+});

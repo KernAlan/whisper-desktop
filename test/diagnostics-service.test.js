@@ -45,3 +45,19 @@ test("DiagnosticsService accepts an effective secure credential state", () => {
   diagnostics.setApiKeyConfigured(true);
   assert.equal(diagnostics.apiKeyConfigured, true);
 });
+
+test("DiagnosticsService logs cold and warm mic start timings", () => {
+  const lines = [];
+  const diagnostics = new DiagnosticsService(config(), {
+    log: (line) => lines.push(String(line)),
+    warn: (line) => lines.push(String(line)),
+  });
+
+  diagnostics.logRendererPayload({ type: "mic-start", warm: false, streamMs: 42, firstSoundMs: 180, heard: true });
+  diagnostics.logRendererPayload({ type: "mic-start", warm: false, streamMs: 40, firstSoundMs: 3040, heard: false });
+  diagnostics.logRendererPayload({ type: "mic-start", warm: true, streamMs: 1 });
+
+  assert.equal(lines[0], "[AUDIO] start warm=false stream=42ms firstSound=180ms");
+  assert.equal(lines[1], "[AUDIO] start warm=false stream=40ms firstSound=3040ms (no sound detected)");
+  assert.equal(lines[2], "[AUDIO] start warm=true stream=1ms");
+});

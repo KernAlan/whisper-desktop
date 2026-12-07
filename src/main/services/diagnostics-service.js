@@ -82,6 +82,22 @@ class DiagnosticsService {
       );
       return;
     }
+    if (type === "mic-start") {
+      const sound = payload.firstSoundMs === undefined
+        ? ""
+        : ` firstSound=${Number(payload.firstSoundMs) || 0}ms${payload.heard ? "" : " (no sound detected)"}`;
+      this.logger.log(
+        `[AUDIO] start warm=${Boolean(payload.warm)} stream=${Number(payload.streamMs) || 0}ms${sound}`
+      );
+      return;
+    }
+    if (type === "mic-graph-error") {
+      const error = payload.error || {};
+      this.logger.warn(
+        `[AUDIO] mic-graph-error device="${payload.label || "unknown"}" error="${error.name || "Error"}: ${error.message || "unknown"}" (recording continues without the level meter)`
+      );
+      return;
+    }
     if (type === "paste-failed") {
       this.logger.warn(
         `[PASTE] failed mode=${payload.mode || "unknown"} chars=${payload.chars || 0} error="${payload.error || "unknown"}"`

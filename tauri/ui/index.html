@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Keys</title>
+<style>body{font:14px system-ui;margin:20px}input{width:100%;margin:4px 0 14px;padding:6px;box-sizing:border-box}</style>
+<label>OpenRouter API key<input id="o" type="password"></label>
+<label>Groq API key (fallback)<input id="g" type="password"></label>
+<button id="save">Save</button> <span id="msg"></span>
+<p>Alt+Shift+Space starts and stops dictation. Leave a box blank to keep the saved key.</p>
+<script>
+  const { invoke } = window.__TAURI__.core;
+  document.getElementById("save").onclick = async () => {
+    try {
+      await invoke("save_keys", { openrouter: o.value, groq: g.value });
+      o.value = g.value = "";
+      msg.textContent = "Saved.";
+    } catch (error) { msg.textContent = String(error); }
+  };
+</script>

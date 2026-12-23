@@ -724,8 +724,8 @@ export class RecorderController {
     };
 
     try {
-      // Keep a wired mic warm for quick follow-ups, but close a Bluetooth mic at
-      // once: holding it open keeps the headset in hands-free mode and cuts music.
+      // Close the mic at once by default. APP_MIC_IDLE_RELEASE_MS can hold a wired
+      // mic open for quick follow-ups, but never a Bluetooth one: that cuts music.
       const holdWarm =
         this.micIdleReleaseMs > 0 &&
         this.audioEngine?.hasLiveStream?.() &&

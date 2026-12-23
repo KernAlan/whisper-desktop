@@ -7,6 +7,7 @@ test("loadConfig applies defaults", () => {
   assert.equal(config.shortcut, "CommandOrControl+Shift+Space");
   assert.equal(config.commandShortcut, "CommandOrControl+Shift+E");
   assert.equal(config.app.doneHideWindowMs, 900);
+  assert.equal(config.app.micIdleReleaseMs, 0, "the mic closes as soon as recording stops");
   assert.equal(config.app.previewIntervalMs, 2500);
   assert.equal(config.app.dictationMode, "polished");
   assert.equal(config.app.wakePhraseEnabled, false);

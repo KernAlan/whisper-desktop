@@ -22,3 +22,6 @@ keyring = { version = "3", features = ["apple-native", "windows-native"] }
 strip = true
 lto = true
 codegen-units = 1
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }

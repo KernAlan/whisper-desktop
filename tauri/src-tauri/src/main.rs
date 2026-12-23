@@ -61,6 +61,31 @@ fn show_keys(app: &AppHandle) {
         .build();
 }
 
+/// A modifier still held from the hotkey would turn Ctrl+V into another shortcut.
+/// Also reports the window class the paste is going to.
+#[cfg(windows)]
+fn ready_to_paste() -> String {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
+    let held = || [0x10, 0x11, 0x12, 0x5B].iter().any(|&k| unsafe { GetAsyncKeyState(k) } < 0);
+    let started = Instant::now();
+    while held() && started.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut name = [0u16; 128];
+    let length = unsafe { GetClassNameW(GetForegroundWindow(), name.as_mut_ptr(), 128) };
+    format!(
+        "window {} after {} ms wait",
+        String::from_utf16_lossy(&name[..length.max(0) as usize]),
+        started.elapsed().as_millis()
+    )
+}
+
+#[cfg(not(windows))]
+fn ready_to_paste() -> String {
+    "the focused window".into()
+}
+
 fn paste(text: &str) -> Result<(), String> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
     let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
@@ -80,7 +105,7 @@ fn paste(text: &str) -> Result<(), String> {
     pressed.map_err(|e| e.to_string())?;
 
     if let Some(previous) = previous {
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(500));
         let _ = clipboard.set_text(previous);
     }
     Ok(())
@@ -120,6 +145,8 @@ fn toggle(app: &AppHandle) {
                     status(&app, "Ready");
                     return;
                 }
+                let target = ready_to_paste();
+                eprintln!("pasting {} characters into {target}", text.len());
                 let handle = app.clone();
                 // macOS input APIs must run on the main thread.
                 let _ = app.run_on_main_thread(move || match paste(&text) {

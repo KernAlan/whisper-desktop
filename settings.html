@@ -516,6 +516,15 @@
           <button id="clearApiKey" type="button">Clear Key</button>
         </div>
         <p id="credentialHint" class="hint">Keys are encrypted with the operating system credential store.</p>
+        <div class="credential-controls">
+          <div>
+            <label for="openRouterKey">OpenRouter API key (MAI-Transcribe)</label>
+            <input id="openRouterKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste a new key to replace the saved one">
+          </div>
+          <button id="saveOpenRouterKey" class="primary" type="button">Save Key</button>
+          <button id="clearOpenRouterKey" type="button">Clear Key</button>
+        </div>
+        <p id="openRouterHint" class="hint"></p>
       </section>
 
       <section>
@@ -677,7 +686,12 @@
           <div class="row">
             <div>
               <label for="model">Transcription model</label>
-              <input id="model" spellcheck="false">
+              <input id="model" spellcheck="false" list="modelChoices">
+              <datalist id="modelChoices">
+                <option value="microsoft/mai-transcribe-2.5">
+                <option value="whisper-large-v3-turbo">
+                <option value="whisper-large-v3">
+              </datalist>
             </div>
             <div>
               <label for="textModel">Text model</label>

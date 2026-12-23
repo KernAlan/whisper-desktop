@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   getOpenAtLogin: () => ipcRenderer.invoke("get-open-at-login"),
   setOpenAtLogin: (openAtLogin) => ipcRenderer.invoke("set-open-at-login", openAtLogin),
   saveApiKey: (apiKey) => ipcRenderer.invoke("save-api-key", apiKey),
+  saveOpenRouterKey: (apiKey) => ipcRenderer.invoke("save-openrouter-key", apiKey),
+  clearOpenRouterKey: () => ipcRenderer.invoke("clear-openrouter-key"),
   clearApiKey: () => ipcRenderer.invoke("clear-api-key"),
   onRuntimeConfigUpdated: (callback) => {
     ipcRenderer.on("runtime-config-updated", (_event, payload) => callback(payload));

@@ -27,9 +27,10 @@ function maskApiKey(key) {
 }
 
 function loadConfig(env = process.env) {
-  const transcriptionModel = env.GROQ_TRANSCRIPTION_MODEL || "whisper-large-v3-turbo";
+  const transcriptionModel = 
+    env.TRANSCRIPTION_MODEL || env.GROQ_TRANSCRIPTION_MODEL || "microsoft/mai-transcribe-2.5";
   const fallbackTranscriptionModel =
-    env.GROQ_FALLBACK_TRANSCRIPTION_MODEL || "whisper-large-v3";
+    env.GROQ_FALLBACK_TRANSCRIPTION_MODEL || "whisper-large-v3-turbo";
   const textModel = env.GROQ_TEXT_MODEL || "openai/gpt-oss-20b";
 
   return {
@@ -60,6 +61,7 @@ function loadConfig(env = process.env) {
     commandShortcut: env.APP_COMMAND_HOTKEY || "CommandOrControl+Shift+E",
     transcription: {
       apiKey: env.GROQ_API_KEY || "",
+      openRouterApiKey: env.OPENROUTER_API_KEY || "",
       model: transcriptionModel,
       fallbackModel: fallbackTranscriptionModel,
       timeoutMs: toMs(env.GROQ_TRANSCRIPTION_TIMEOUT_MS, 5000),

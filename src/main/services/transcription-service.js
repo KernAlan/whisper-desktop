@@ -2,12 +2,19 @@ const fs = require("fs-extra");
 const os = require("os");
 const path = require("path");
 const Groq = require("groq-sdk");
+const { transcribeWithOpenRouter } = require("./openrouter-transcription");
 
 const MAX_RECOVERY_SESSIONS = 10;
 const MAX_RECOVERY_BYTES = 250 * 1024 * 1024;
 const MAX_RECOVERY_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const PREVIEW_TIMEOUT_MS = 8000;
 const PREVIEW_WARNING_THROTTLE_MS = 30000;
+// Last resort when the primary is not on Groq: Groq limits each model separately.
+const LAST_GROQ_MODEL = "whisper-large-v3";
+
+function isOpenRouterModel(model) {
+  return String(model || "").startsWith("microsoft/");
+}
 
 function timeoutError(message, cause) {
   const error = new Error(message);
@@ -30,6 +37,7 @@ function isCancellationError(error) {
 class TranscriptionService {
   constructor({
     apiKey,
+    openRouterApiKey,
     model,
     fallbackModel,
     timeoutMs,
@@ -43,6 +51,7 @@ class TranscriptionService {
     maxRecoveryAgeMs = MAX_RECOVERY_AGE_MS,
   }) {
     this.apiKey = String(apiKey || "").trim();
+    this.openRouterApiKey = String(openRouterApiKey || "").trim();
     this.model = model;
     this.fallbackModel = fallbackModel;
     this.timeoutMs = timeoutMs;
@@ -68,14 +77,15 @@ class TranscriptionService {
   // Pre-opens the HTTPS/TLS connection to Groq while the user is speaking so
   // the transcription request skips the ~150-200ms cold TLS handshake.
   warmConnection() {
-    if (!this.apiKey || typeof fetch !== "function") return;
+    const openRouter = isOpenRouterModel(this.model) && Boolean(this.openRouterApiKey);
+    if (!(openRouter || this.apiKey) || typeof fetch !== "function") return;
     const now = Date.now();
     if (now - this.lastWarmAt < 3000) return;
     this.lastWarmAt = now;
     const signal = typeof AbortSignal?.timeout === "function"
       ? AbortSignal.timeout(3000)
       : undefined;
-    fetch("https://api.groq.com/", { method: "HEAD", signal })
+    fetch(openRouter ? "https://openrouter.ai/" : "https://api.groq.com/", { method: "HEAD", signal })
       .then((res) => res.arrayBuffer?.().catch(() => {}))
       .catch(() => {});
   }
@@ -83,6 +93,10 @@ class TranscriptionService {
   setApiKey(apiKey) {
     this.apiKey = String(apiKey || "").trim();
     this.groq = this.apiKey ? new Groq({ apiKey: this.apiKey }) : null;
+  }
+
+  setOpenRouterApiKey(apiKey) {
+    this.openRouterApiKey = String(apiKey || "").trim();
   }
 
   setModels({ model, fallbackModel }) {
@@ -195,6 +209,7 @@ class TranscriptionService {
 
     try {
       const result = await this._transcribeOne(Buffer.from(arrayBuffer), {
+        preview: true,
         timeoutMs: Math.min(this.timeoutMs, PREVIEW_TIMEOUT_MS),
         onAbortController: (controller) => {
           this.previewAbortController = controller;
@@ -286,47 +301,52 @@ class TranscriptionService {
     this.previewAbortController.abort();
   }
 
-  async _transcribeOne(tempFilePath, options = {}) {
-    if (!this.apiKey) throw new Error("Groq API key is not configured. Open Settings to connect.");
+  // Primary, then fallback, keeping only the models there is a key for.
+  _modelChain() {
+    const chain = [this.model, this.fallbackModel];
+    if (isOpenRouterModel(this.model)) chain.push(LAST_GROQ_MODEL);
+    return [...new Set(chain)].filter((model) =>
+      model && (isOpenRouterModel(model) ? this.openRouterApiKey : this.apiKey));
+  }
 
-    let usedModel = this.model;
+  async _transcribeOne(tempFilePath, options = {}) {
+    const chain = this._modelChain();
+    if (!chain.length) throw new Error("Groq API key is not configured. Open Settings to connect.");
     const timeoutMs = Number(options.timeoutMs || this.timeoutMs);
 
-    let response;
-    try {
-      response = await this._createTranscription(
-        tempFilePath,
-        this.model,
-        timeoutMs,
-        `Transcription timed out after ${timeoutMs}ms`,
-        options
-      );
-    } catch (error) {
-      const message = error?.message || "";
-      const shouldFallback =
-        this.model !== this.fallbackModel &&
-        /(model|unsupported|not found|invalid)/i.test(message);
-      if (!shouldFallback) throw error;
-
-      usedModel = this.fallbackModel;
-      response = await this._createTranscription(
-        tempFilePath,
-        this.fallbackModel,
-        timeoutMs,
-        `Fallback transcription timed out after ${timeoutMs}ms`,
-        options
-      );
+    for (let i = 0; ; i += 1) {
+      const model = chain[i];
+      try {
+        const response = await this._createTranscription(
+          tempFilePath,
+          model,
+          timeoutMs,
+          `Transcription timed out after ${timeoutMs}ms`,
+          options
+        );
+        const text = typeof response === "string" ? response : response?.text;
+        return { text: text || "", model };
+      } catch (error) {
+        const next = chain[i + 1];
+        // A preview is disposable, so it never spends a fallback request.
+        const shouldFallback = next && !options.preview && !isCancellationError(error) &&
+          (isOpenRouterModel(model) ||
+            /(model|unsupported|not found|invalid|rate.?limit|429)/i.test(error?.message || ""));
+        if (!shouldFallback) throw error;
+        this.logger.warn(
+          `[Transcribe] ${model} failed, using ${next}: ${String(error?.message).slice(0, 200)}`
+        );
+      }
     }
-
-    const text = typeof response === "string" ? response : response?.text;
-    return { text: text || "", model: usedModel };
   }
 
   async _createTranscription(audioSource, model, timeoutMs, timeoutMessage, options = {}) {
     const controller = new AbortController();
     let timedOut = false;
     const isBuffer = Buffer.isBuffer(audioSource);
-    const stream = isBuffer ? null : fs.createReadStream(audioSource);
+    const stream = isBuffer || isOpenRouterModel(model)
+      ? null
+      : fs.createReadStream(audioSource);
     const timeoutId = setTimeout(() => {
       timedOut = true;
       controller.abort();
@@ -337,6 +357,14 @@ class TranscriptionService {
     }
 
     try {
+      if (isOpenRouterModel(model)) {
+        return await transcribeWithOpenRouter({
+          apiKey: this.openRouterApiKey,
+          model,
+          webm: isBuffer ? audioSource : await fs.readFile(audioSource),
+          signal: controller.signal,
+        });
+      }
       const file = isBuffer
         ? await Groq.toFile(audioSource, "audio.webm", { type: "audio/webm" })
         : stream;

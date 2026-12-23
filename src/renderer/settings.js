@@ -222,7 +222,29 @@ function renderConfig(nextConfig) {
   setStatus("");
 }
 
+async function updateOpenRouterKey(action, message) {
+  try {
+    renderCredentialStatus(await action());
+    byId("openRouterKey").value = "";
+    showToast(message);
+  } catch (error) {
+    showToast(error.message || "Key update failed", "error");
+  }
+}
+
+byId("saveOpenRouterKey").addEventListener("click", () => updateOpenRouterKey(
+  () => window.electronAPI.saveOpenRouterKey(byId("openRouterKey").value.trim()),
+  "OpenRouter key saved"
+));
+byId("clearOpenRouterKey").addEventListener("click", () => updateOpenRouterKey(
+  () => window.electronAPI.clearOpenRouterKey(),
+  "Saved OpenRouter key cleared"
+));
+
 function renderCredentialStatus(credential = {}) {
+  byId("openRouterHint").textContent = credential.openRouterConfigured
+    ? "OpenRouter key configured."
+    : "No OpenRouter key: transcription uses the Groq fallback.";
   const status = byId("credentialStatus");
   const hint = byId("credentialHint");
   const saveButton = byId("saveApiKey");

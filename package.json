@@ -50,6 +50,7 @@
     "dotenv": "^17.4.2",
     "fs-extra": "^11.3.6",
     "groq-sdk": "^1.3.0",
+    "opus-decoder": "^0.7.12",
     "sherpa-onnx-node": "^1.13.4"
   },
   "devDependencies": {

@@ -91,6 +91,12 @@ const credentialService = new CredentialService({
   safeStorage,
   logger,
 });
+const openRouterCredentialService = new CredentialService({
+  filePath: path.join(app.getPath("userData"), "openrouter-credentials.json"),
+  safeStorage,
+  logger,
+  provider: "OpenRouter",
+});
 const targetContextService = new TargetContextService({
   logger,
   useWorker: config.app.powerShellWorkerEnabled,
@@ -151,6 +157,7 @@ let activeApiKey = config.transcription.apiKey;
 let apiKeySource = activeApiKey ? "environment" : "missing";
 const transcriptionService = new TranscriptionService({
   apiKey: activeApiKey,
+  openRouterApiKey: config.transcription.openRouterApiKey,
   model: runtimeSettings.model,
   fallbackModel: runtimeSettings.fallbackModel,
   timeoutMs: runtimeSettings.timeoutMs,
@@ -432,8 +439,15 @@ function getCurrentConfigIssues() {
   });
 }
 
+function loadOpenRouterKey() {
+  transcriptionService.setOpenRouterApiKey(
+    openRouterCredentialService.loadApiKey() || config.transcription.openRouterApiKey
+  );
+}
+
 function getCredentialStatus() {
   return {
+    openRouterConfigured: Boolean(transcriptionService.openRouterApiKey),
     configured: Boolean(activeApiKey),
     source: apiKeySource,
     secureStorageAvailable: credentialService.isEncryptionAvailable(),
@@ -593,6 +607,7 @@ app.on("ready", async () => {
 
   const savedApiKey = credentialService.loadApiKey();
   if (savedApiKey) setActiveApiKey(savedApiKey, "secure storage");
+  loadOpenRouterKey();
   transcriptionService.warmConnection();
   diagnostics.printStartup({
     logFilePath: logger.getCurrentLogPath(),
@@ -889,6 +904,20 @@ ipcMain.handle("save-api-key", async (_event, apiKey) => {
   setActiveApiKey(savedApiKey, "secure storage");
   logger.log("[Credentials] Groq API key saved to secure storage.");
   broadcastRuntimeConfig();
+  return getCredentialStatus();
+});
+
+ipcMain.handle("save-openrouter-key", async (_event, apiKey) => {
+  openRouterCredentialService.saveApiKey(apiKey);
+  loadOpenRouterKey();
+  logger.log("[Credentials] OpenRouter API key saved to secure storage.");
+  return getCredentialStatus();
+});
+
+ipcMain.handle("clear-openrouter-key", async () => {
+  openRouterCredentialService.clearApiKey();
+  loadOpenRouterKey();
+  logger.log("[Credentials] Saved OpenRouter API key cleared.");
   return getCredentialStatus();
 });
 

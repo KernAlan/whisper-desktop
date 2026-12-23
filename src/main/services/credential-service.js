@@ -2,7 +2,8 @@ const fs = require("fs-extra");
 const path = require("node:path");
 
 class CredentialService {
-  constructor({ filePath, safeStorage, logger }) {
+  constructor({ filePath, safeStorage, logger, provider = "Groq" }) {
+    this.provider = provider;
     this.filePath = filePath;
     this.safeStorage = safeStorage;
     this.logger = logger || console;
@@ -37,8 +38,8 @@ class CredentialService {
 
   saveApiKey(value) {
     const apiKey = String(value || "").trim();
-    if (!apiKey) throw new Error("Enter a Groq API key.");
-    if (apiKey.length < 12) throw new Error("The Groq API key appears incomplete.");
+    if (!apiKey) throw new Error(`Enter a ${this.provider} API key.`);
+    if (apiKey.length < 12) throw new Error(`The ${this.provider} API key appears incomplete.`);
     if (!this.isEncryptionAvailable()) {
       throw new Error("Secure credential storage is unavailable on this system.");
     }

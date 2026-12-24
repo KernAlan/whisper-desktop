@@ -18,7 +18,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { polish: true, type_text: false, window: None }
+        Self { polish: false, type_text: false, window: None }
     }
 }
 
@@ -52,6 +52,11 @@ pub fn terms(app: &AppHandle) -> Vec<String> {
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .and_then(|value| serde_json::from_value(value["terms"].clone()).ok())
         .unwrap_or_default()
+}
+
+pub fn save_terms(app: &AppHandle, terms: &[String]) -> Result<(), String> {
+    let json = serde_json::json!({ "terms": terms }).to_string();
+    std::fs::write(dir(app).join("dictionary.json"), json).map_err(|e| e.to_string())
 }
 
 fn recordings(app: &AppHandle) -> Vec<PathBuf> {

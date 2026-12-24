@@ -5,6 +5,7 @@ mod audio;
 mod polish;
 mod store;
 mod transcribe;
+mod update;
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -32,6 +33,17 @@ fn key(name: &str) -> Option<String> {
         .ok()
         .or_else(|| keyring::Entry::new(SERVICE, name).ok()?.get_password().ok())
         .filter(|value| !value.is_empty())
+}
+
+#[tauri::command]
+fn words(app: AppHandle) -> String {
+    store::terms(&app).join("\n")
+}
+
+#[tauri::command]
+fn save_words(app: AppHandle, words: String) -> Result<(), String> {
+    let terms: Vec<String> = words.lines().map(str::trim).filter(|w| !w.is_empty()).map(String::from).collect();
+    store::save_terms(&app, &terms)
 }
 
 #[tauri::command]
@@ -207,8 +219,8 @@ fn show_keys(app: &AppHandle) {
         return;
     }
     let _ = WebviewWindowBuilder::new(app, "keys", WebviewUrl::App("index.html".into()))
-        .title("Whisper Desktop keys")
-        .inner_size(420.0, 260.0)
+        .title("Whisper Desktop settings")
+        .inner_size(420.0, 520.0)
         .build();
 }
 
@@ -331,7 +343,7 @@ fn deliver(app: &AppHandle, wav: Vec<u8>) {
         let saved = store::keep(&app, &wav);
         let mut parts = Vec::new();
         for piece in audio::split(&wav) {
-            match transcribe::transcribe(&state.client, &piece, openrouter.as_deref(), groq.as_deref()) {
+            match transcribe::transcribe(&state.client, &piece, &terms, openrouter.as_deref(), groq.as_deref()) {
                 Ok((text, model)) => {
                     eprintln!("{model} {} ms", started.elapsed().as_millis());
                     parts.push(text);
@@ -394,7 +406,8 @@ fn main() {
             ui: Default::default(),
         })
         .plugin(tauri_plugin_autostart::init(Default::default(), None))
-        .invoke_handler(tauri::generate_handler![save_keys, overlay_close, overlay_retry])
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![save_keys, words, save_words, overlay_close, overlay_retry])
         .setup(|app| {
             // No Dock icon, and showing the overlay must not activate the app.
             #[cfg(target_os = "macos")]
@@ -408,11 +421,12 @@ fn main() {
             let typing = check("type", "Type instead of paste", options.type_text)?;
             let login = check("login", "Start at login", app.autolaunch().is_enabled().unwrap_or(false))?;
             let retry_item = MenuItem::with_id(app, "retry", "Retry last failed recording", true, None::<&str>)?;
-            let keys = MenuItem::with_id(app, "keys", "API keys\u{2026}", true, None::<&str>)?;
+            let keys = MenuItem::with_id(app, "keys", "Keys and words\u{2026}", true, None::<&str>)?;
+            let updates = MenuItem::with_id(app, "update", "Check for updates", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().unwrap().clone())
-                .menu(&Menu::with_items(app, &[&retry_item, &polish, &typing, &login, &keys, &quit])?)
+                .menu(&Menu::with_items(app, &[&retry_item, &polish, &typing, &login, &keys, &updates, &quit])?)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "retry" => retry(app),
                     "polish" | "type" => {
@@ -431,10 +445,12 @@ fn main() {
                         };
                     }
                     "keys" => show_keys(app),
+                    "update" => update::check(app, true),
                     "quit" => app.exit(0),
                     _ => {}
                 })
                 .build(app)?;
+            update::watch(app.handle());
             // Another program may hold the hotkey; say so instead of quitting.
             match app.global_shortcut().register(HOTKEY) {
                 Ok(()) => status(app.handle(), "Ready"),

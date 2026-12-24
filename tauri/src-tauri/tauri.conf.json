@@ -3,12 +3,45 @@
   "productName": "Whisper Desktop",
   "version": "2.0.0",
   "identifier": "com.kernalan.whisperdesktop",
-  "build": { "frontendDist": "../ui" },
-  "app": { "withGlobalTauri": true, "windows": [], "security": { "csp": null } },
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
   "bundle": {
     "active": true,
-    "targets": ["dmg", "nsis"],
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
-    "macOS": { "signingIdentity": "-", "infoPlist": "Info.plist" }
+    "targets": [
+      "app",
+      "dmg",
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "signingIdentity": "-",
+      "infoPlist": "Info.plist"
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFGNTM1QTI4NTAwOTdENTAKUldSUWZRbFFLRnBUSDF1RVdLZlZxZGcwT3ZLUFphMUUxaXZTUklBZnJLOFZTYUpaTHBFNHMwUU4K",
+      "endpoints": [
+        "https://github.com/KernAlan/whisper-desktop/releases/download/whisper-desktop-2/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

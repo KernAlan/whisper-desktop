@@ -1,0 +1,43 @@
+name: Whisper Desktop 2 release
+# Push a tag like tauri-v2.0.1. Installs update themselves from the
+# whisper-desktop-2 pre-release, which leaves the Electron "latest" release alone.
+on:
+  push:
+    tags: ["tauri-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    strategy:
+      fail-fast: false
+      max-parallel: 1 # both jobs add to the same latest.json
+      matrix:
+        include:
+          - os: windows-latest
+            args: --bundles nsis
+          - os: macos-15-intel
+            args: --target universal-apple-darwin --bundles app,dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        with:
+          projectPath: tauri
+          tagName: whisper-desktop-2
+          releaseName: Whisper Desktop 2 (preview)
+          releaseBody: The Tauri rewrite, still in testing.
+          prerelease: true
+          includeUpdaterJson: true
+          args: ${{ matrix.args }}

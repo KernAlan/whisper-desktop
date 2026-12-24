@@ -3,9 +3,9 @@
 One job: get your voice into the computer, as text, wherever the cursor is.
 
 - `Ctrl+Shift+Space` (`Cmd+Shift+Space` on a Mac) starts and stops. `Esc` cancels.
-- Text is punctuated without changing your words, then pasted. Your clipboard is restored.
+- The transcript is pasted as it arrives; optional clean-up is off by default. Your clipboard is restored.
 - MAI-Transcribe through OpenRouter, with Groq Whisper as fallback.
-- `dictionary.json` from the Electron app is used for spellings during clean-up.
+- Your word list (tray, Keys and words) is sent to the transcriber.
 - A recording that fails to deliver is kept (last 10). Use **Retry** in the tray.
 - Tray: clean-up on/off, type instead of paste, start at login, API keys, quit.
 
@@ -14,8 +14,13 @@ profiles, history, the CLI, and most settings.
 
 ## Install
 
-- Windows: `cargo build --release` in `src-tauri/`.
-- Mac: download the `whisper-desktop-mac` artifact from the "Tauri Mac build" workflow.
-  The build is not notarized, so after copying it to Applications run
+Get the installer from the `whisper-desktop-2` pre-release on GitHub. The app then
+updates itself.
+
+- Windows: run the `-setup.exe`.
+- Mac: open the `.dmg`. It is not notarized, so after copying it to Applications run
   `xattr -dr com.apple.quarantine "/Applications/Whisper Desktop.app"`.
   Allow Microphone and Accessibility when asked.
+
+To publish a version: raise `version` in `tauri.conf.json`, commit, and push a tag
+`tauri-v<version>`.

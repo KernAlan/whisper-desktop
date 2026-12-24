@@ -11,6 +11,7 @@ mod transcribe;
 mod update;
 
 use crate::log::log;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
@@ -33,8 +34,20 @@ struct State {
     held: Mutex<Option<Instant>>,
 }
 
-/// Environment first (for testing), then the OS credential store.
+/// Each key is read from the credential store once per run, found or not. macOS may ask
+/// for a password on every read, and the settings window asks for the keys every 1.5 s.
+static KEYS: Mutex<BTreeMap<String, Option<String>>> = Mutex::new(BTreeMap::new());
+
 fn key(name: &str) -> Option<String> {
+    key_or(name, || read_key(name))
+}
+
+fn key_or(name: &str, read: impl FnOnce() -> Option<String>) -> Option<String> {
+    KEYS.lock().unwrap().entry(name.to_string()).or_insert_with(read).clone()
+}
+
+/// Environment first (for testing), then the OS credential store.
+fn read_key(name: &str) -> Option<String> {
     let env = format!("{}_API_KEY", name.to_uppercase());
     std::env::var(env)
         .ok()
@@ -50,6 +63,7 @@ fn save_keys(openrouter: String, groq: String) -> Result<(), String> {
         keyring::Entry::new(SERVICE, name)
             .and_then(|entry| entry.set_password(value.trim()))
             .map_err(|e| e.to_string())?;
+        KEYS.lock().unwrap().insert(name.to_string(), Some(value.trim().to_string()));
     }
     Ok(())
 }
@@ -486,7 +500,9 @@ fn main() {
                 Ok(()) => status(app.handle(), "Ready"),
                 Err(_) => status(app.handle(), "Another app is using the hotkey. Close it, then reopen."),
             }
-            if key("openrouter").is_none() && key("groq").is_none() {
+            // Both now, so macOS asks at start and not in the middle of a dictation.
+            let (openrouter, groq) = (key("openrouter"), key("groq"));
+            if openrouter.is_none() && groq.is_none() {
                 settings::show(app.handle());
             }
             Ok(())
@@ -500,4 +516,17 @@ fn main() {
             api.prevent_exit();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_is_read_once_even_when_the_read_is_denied() {
+        assert_eq!(key_or("test-denied", || None), None);
+        assert_eq!(key_or("test-denied", || panic!("read again")), None);
+        assert_eq!(key_or("test-found", || Some("k".into())).as_deref(), Some("k"));
+        assert_eq!(key_or("test-found", || panic!("read again")).as_deref(), Some("k"));
+    }
 }

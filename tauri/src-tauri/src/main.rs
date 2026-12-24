@@ -62,26 +62,22 @@ fn save_keys(openrouter: String, groq: String) -> Result<(), String> {
 }
 
 fn status(app: &AppHandle, title: &str) {
-    show(app, title, "");
-}
-
-fn show(app: &AppHandle, title: &str, text: &str) {
     if let Some(tray) = app.tray_by_id("main") {
         let _ = tray.set_tooltip(Some(format!("Whisper Desktop: {title}")));
     }
-    show_status(app, title, text);
+    show_status(app, title);
     log!("{title}");
 }
 
 /// The status window appears while listening or working and briefly afterwards.
-fn show_status(app: &AppHandle, title: &str, text: &str) {
+fn show_status(app: &AppHandle, title: &str) {
     let state = app.state::<State>();
     let turn = {
         let mut turn = state.turn.lock().unwrap();
         *turn += 1;
         *turn
     };
-    overlay::set(app, title, text);
+    overlay::set(app, title);
     // "Inserted" and errors close themselves.
     let linger = match title {
         "Ready" | "Listening" | "Transcribing" | "Cleaning up" => return,
@@ -297,7 +293,7 @@ fn deliver(app: &AppHandle, wav: Vec<u8>) {
                 // Includes the pause before the clipboard is put back.
                 log!("delivered {} ms after stop", started.elapsed().as_millis());
                 store::discard(saved);
-                show(&handle, "Inserted", &text);
+                status(&handle, "Inserted");
             }
             Err(error) => status(&handle, &error),
         });

@@ -11,17 +11,16 @@ use tauri::{AppHandle, Manager, PhysicalPosition, Window};
 
 const LABEL: &str = "overlay";
 const W: f32 = 380.0;
-const H: f32 = 200.0;
+const H: f32 = 132.0;
 /// x, y, width, height, in logical pixels.
 const CLOSE: [f32; 4] = [W - 34.0, 4.0, 28.0, 24.0];
-const RETRY: [f32; 4] = [28.0, 162.0, 130.0, 24.0];
+const RETRY: [f32; 4] = [28.0, 92.0, 130.0, 24.0];
 
 const BG: u32 = 0x171310;
 const RAISED: u32 = 0x1d1813;
 const EDGE: u32 = 0x362c17;
 const INK: u32 = 0xece4d3;
 const MUTED: u32 = 0x948a7c;
-const FAINT: u32 = 0x6d6355;
 const ACCENT: u32 = 0xd4a437;
 const BRIGHT: u32 = 0xecc45f;
 const RECORDING: u32 = 0xe0655a;
@@ -31,11 +30,10 @@ const DONE: u32 = 0x93bf7f;
 #[derive(Clone)]
 struct View {
     status: String,
-    text: String,
     levels: [f32; BARS],
 }
 
-static VIEW: Mutex<View> = Mutex::new(View { status: String::new(), text: String::new(), levels: [0.0; BARS] });
+static VIEW: Mutex<View> = Mutex::new(View { status: String::new(), levels: [0.0; BARS] });
 /// Held while the window is created or removed, so the two never overlap.
 static TURN: Mutex<()> = Mutex::new(());
 
@@ -59,11 +57,10 @@ pub fn levels(levels: [f32; BARS]) {
 }
 
 /// "Ready" closes the window; anything else opens it and shows that status.
-pub fn set(app: &AppHandle, status: &str, text: &str) {
+pub fn set(app: &AppHandle, status: &str) {
     {
         let mut view = VIEW.lock().unwrap();
         view.status = status.into();
-        view.text = text.into();
         if status != "Listening" {
             view.levels = [0.0; BARS];
         }
@@ -311,25 +308,6 @@ impl Canvas<'_> {
             pen += m.advance_width + spacing * s;
         }
     }
-
-    /// Splits into lines that fit, keeping at most `lines`.
-    fn wrap(&self, font: &Font, text: &str, size: f32, width: f32, lines: usize) -> Vec<String> {
-        let mut out = vec![String::new()];
-        for word in text.split_whitespace() {
-            let count = out.len();
-            let line = out.last_mut().unwrap();
-            let longer = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-            if line.is_empty() || self.width_of(font, &longer, size, 0.0) <= width {
-                *line = longer;
-            } else if count < lines {
-                out.push(word.to_string());
-            } else {
-                line.push('…');
-                break;
-            }
-        }
-        out
-    }
 }
 
 fn draw(screen: &mut Screen, view: &View, width: u32, height: u32, scale: f32) {
@@ -356,13 +334,13 @@ fn paint(c: &mut Canvas, regular: &Font, bold: &Font, view: &View) {
     c.rect([0.0, 30.0, W, 1.0], 0.0, 0x4a241f);
 
     let error = is_error(&view.status);
-    let (color, label) = match view.status.as_str() {
-        "Listening" => (RECORDING, "Recording"),
-        "Transcribing" | "Cleaning up" => (WORKING, "Working"),
-        "Inserted" => (DONE, "Inserted at your cursor"),
-        _ => (RECORDING, "Your audio is kept"),
+    let color = match view.status.as_str() {
+        "Listening" => RECORDING,
+        "Transcribing" | "Cleaning up" => WORKING,
+        "Inserted" => DONE,
+        _ => RECORDING,
     };
-    let status = if error { "Problem".to_string() } else { view.status.to_uppercase() };
+    let status = if error { "PROBLEM · AUDIO KEPT".to_string() } else { view.status.to_uppercase() };
     c.text(bold, &status, 16.0, 52.0, 12.0, color, 2.0);
     if view.status == "Listening" {
         let key = if cfg!(target_os = "macos") { "Cmd+Shift+Space" } else { "Ctrl+Shift+Space" };
@@ -371,34 +349,22 @@ fn paint(c: &mut Canvas, regular: &Font, bold: &Font, view: &View) {
         c.text(regular, &hint, W - 16.0 - span, 52.0, 11.0, MUTED, 0.0);
     }
 
-    let panel = |c: &mut Canvas, r: [f32; 4]| {
-        c.rect(r, 10.0, EDGE);
-        c.rect([r[0] + 1.0, r[1] + 1.0, r[2] - 2.0, r[3] - 2.0], 9.0, RAISED);
-    };
-    panel(c, [16.0, 62.0, W - 32.0, 58.0]);
-    let start = (W - (BARS as f32 * 7.0 - 3.0)) / 2.0;
-    for (i, peak) in view.levels.iter().enumerate() {
-        // Raw microphone levels are small; a square root lifts quiet speech into view.
-        let level = if *peak < 0.008 { 0.0 } else { peak.sqrt() * 2.3 };
-        let tall = 42.0 * level.clamp(0.06, 1.0);
-        let color = if view.status == "Listening" { BRIGHT } else { mix(RAISED, ACCENT, 0.45) };
-        c.rect([start + i as f32 * 7.0, 91.0 - tall / 2.0, 4.0, tall], 2.0, color);
-    }
-
-    panel(c, [16.0, 128.0, W - 32.0, 62.0]);
-    c.text(bold, &label.to_uppercase(), 28.0, 144.0, 10.0, FAINT, 2.0);
-    let body = match view.status.as_str() {
-        "Listening" => "Listening…",
-        _ if error => &view.status,
-        _ => &view.text,
-    };
-    let lines = c.wrap(regular, body, 13.0, W - 56.0, if error { 1 } else { 2 });
-    for (i, line) in lines.iter().enumerate() {
-        c.text(regular, line, 28.0, 161.0 + i as f32 * 18.0, 13.0, INK, 0.0);
-    }
+    // The bars, or what went wrong.
+    c.rect([16.0, 62.0, W - 32.0, 58.0], 10.0, EDGE);
+    c.rect([17.0, 63.0, W - 34.0, 56.0], 9.0, RAISED);
     if error {
+        c.text(regular, &view.status, 28.0, 82.0, 13.0, INK, 0.0);
         c.rect(RETRY, 6.0, ACCENT);
         c.text(bold, "Retry saved audio", RETRY[0] + 12.0, RETRY[1] + 16.0, 11.0, 0x1d1509, 0.0);
+    } else {
+        let start = (W - (BARS as f32 * 7.0 - 3.0)) / 2.0;
+        for (i, peak) in view.levels.iter().enumerate() {
+            // Raw microphone levels are small; a square root lifts quiet speech into view.
+            let level = if *peak < 0.008 { 0.0 } else { peak.sqrt() * 2.3 };
+            let tall = 42.0 * level.clamp(0.06, 1.0);
+            let color = if view.status == "Listening" { BRIGHT } else { mix(RAISED, ACCENT, 0.45) };
+            c.rect([start + i as f32 * 7.0, 91.0 - tall / 2.0, 4.0, tall], 2.0, color);
+        }
     }
     c.rect([0.0, 0.0, W, 1.0], 0.0, 0x3d3218);
     c.rect([0.0, H - 1.0, W, 1.0], 0.0, 0x3d3218);

@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;cursor:default;user-select:none}
+  body{display:flex;align-items:center;justify-content:center;gap:8px;background:#1f1f23;color:#fff;font:13px system-ui}
+  i{width:10px;height:10px;border-radius:50%;background:#e5484d}
+  body.busy i{background:#f5a623}
+</style>
+<i></i><span id="label">Listening</span>
+<script>
+  window.show = (text) => {
+    label.textContent = text;
+    document.body.className = text === "Listening" ? "" : "busy";
+  };
+  if (window.initial) window.show(window.initial);
+</script>

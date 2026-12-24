@@ -5,11 +5,12 @@ use reqwest::blocking::{multipart, Client};
 use std::time::Duration;
 
 pub const PRIMARY: &str = "microsoft/mai-transcribe-2.5";
+// Long audio gets the client's full timeout; a short clip should fail over fast.
 const GROQ: [&str; 2] = ["whisper-large-v3-turbo", "whisper-large-v3"];
 
 pub fn client() -> Client {
     Client::builder()
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
         .build()
         .expect("HTTP client")
 }

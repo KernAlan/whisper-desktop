@@ -99,6 +99,34 @@ pub fn resample(input: &[f32], rate: u32) -> Vec<i16> {
         .collect()
 }
 
+/// Splits a long WAV into pieces of at most five minutes, cutting at the quietest
+/// moment of each last 30 seconds so words stay whole.
+pub fn split(wav_file: &[u8]) -> Vec<Vec<u8>> {
+    const PIECE: usize = 300 * RATE as usize;
+    const SEARCH: usize = 30 * RATE as usize;
+    const WINDOW: usize = RATE as usize / 5;
+    if wav_file.len() <= 44 + PIECE * 2 {
+        return vec![wav_file.to_vec()];
+    }
+    let samples: Vec<i16> = wav_file[44..]
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    while samples.len() - start > PIECE {
+        let cut = (start + PIECE - SEARCH..start + PIECE - WINDOW)
+            .step_by(WINDOW)
+            .min_by_key(|&i| samples[i..i + WINDOW].iter().map(|s| s.unsigned_abs() as u64).sum::<u64>())
+            .unwrap_or(start + PIECE - WINDOW)
+            + WINDOW / 2;
+        pieces.push(wav(&samples[start..cut]));
+        start = cut;
+    }
+    pieces.push(wav(&samples[start..]));
+    pieces
+}
+
 pub fn wav(samples: &[i16]) -> Vec<u8> {
     let data = samples.len() as u32 * 2;
     let mut out = Vec::with_capacity(44 + data as usize);
@@ -127,5 +155,13 @@ mod tests {
         let wav = super::wav(&super::resample(&vec![0.5; 48_000], 48_000));
         assert_eq!(wav.len(), 44 + 32_000);
         assert_eq!(&wav[0..4], b"RIFF");
+    }
+
+    #[test]
+    fn long_audio_is_split_without_losing_samples() {
+        let wav = super::wav(&vec![1; 16_000 * 700]);
+        let pieces = super::split(&wav);
+        assert_eq!(pieces.len(), 3);
+        assert_eq!(pieces.iter().map(|p| p.len() - 44).sum::<usize>(), wav.len() - 44);
     }
 }

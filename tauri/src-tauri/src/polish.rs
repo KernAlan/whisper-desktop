@@ -1,6 +1,7 @@
 //! Punctuation-only clean-up. The words are the user's: if the model drops or
 //! rewrites any, the raw transcript is pasted instead.
 
+use crate::log::log;
 use reqwest::blocking::Client;
 use std::time::Duration;
 
@@ -21,11 +22,11 @@ pub fn polish(client: &Client, groq: &str, raw: &str, terms: &[String]) -> Strin
     match request(client, groq, raw, terms) {
         Ok(text) if keeps_words(raw, &text) => text,
         Ok(_) => {
-            eprintln!("polish changed the words; pasting the raw transcript");
+            log!("polish changed the words; pasting the raw transcript");
             raw.to_string()
         }
         Err(error) => {
-            eprintln!("polish failed: {error}");
+            log!("polish failed: {error}");
             raw.to_string()
         }
     }

@@ -1,6 +1,7 @@
 //! Microphone capture to 16 kHz mono WAV. The stream lives on its own thread
 //! because cpal streams cannot move between threads.
 
+use crate::log::log;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -99,7 +100,7 @@ fn build<T: cpal::SizedSample + Send + 'static>(
                     out.push(frame.iter().map(|&s| to_f32(s)).sum::<f32>() / frame.len() as f32);
                 }
             },
-            |error| eprintln!("microphone error: {error}"),
+            |error| log!("microphone error: {error}"),
             None,
         )
         .map_err(|e| e.to_string())

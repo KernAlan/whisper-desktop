@@ -1,6 +1,6 @@
 [package]
 name = "whisper-desktop"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2021"
 
 [build-dependencies]
@@ -13,6 +13,7 @@ tauri-plugin-single-instance = "2"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "native-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-updater = "2"
 base64 = "0.22"

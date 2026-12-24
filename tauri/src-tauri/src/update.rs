@@ -1,5 +1,6 @@
 //! Self-update from the project's GitHub release channel.
 
+use crate::log::log;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::UpdaterExt;
@@ -26,10 +27,10 @@ pub fn check(app: &AppHandle, asked: bool) {
         };
         match found {
             Ok(Some(update)) => {
-                eprintln!("updating to {}", update.version);
+                log!("updating to {}", update.version);
                 let bytes = match update.download(|_, _| {}, || {}).await {
                     Ok(bytes) => bytes,
-                    Err(error) => return eprintln!("update download: {error}"),
+                    Err(error) => return log!("update download: {error}"),
                 };
                 // Never restart in the middle of a dictation.
                 while app.state::<crate::State>().recording.lock().unwrap().is_some()
@@ -39,13 +40,13 @@ pub fn check(app: &AppHandle, asked: bool) {
                 }
                 match update.install(bytes) {
                     Ok(()) => app.restart(),
-                    Err(error) => eprintln!("update install: {error}"),
+                    Err(error) => log!("update install: {error}"),
                 }
             }
             Ok(None) if asked => crate::status(&app, "Up to date"),
             Ok(None) => {}
             Err(error) => {
-                eprintln!("update check: {error}");
+                log!("update check: {error}");
                 if asked {
                     crate::status(&app, "Could not check for updates");
                 }

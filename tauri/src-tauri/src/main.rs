@@ -2,11 +2,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod log;
 mod polish;
 mod store;
 mod transcribe;
 mod update;
 
+use crate::log::log;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
@@ -68,7 +70,7 @@ fn show(app: &AppHandle, title: &str, text: &str) {
         let _ = tray.set_tooltip(Some(format!("Whisper Desktop: {title}")));
     }
     overlay(app, title, text);
-    eprintln!("{title}");
+    log!("{title}");
 }
 
 /// Shown while listening, working, and briefly afterwards. The window exists only
@@ -101,7 +103,7 @@ fn overlay(app: &AppHandle, title: &str, text: &str) {
                 }
                 (_, None) => {
                     if let Err(error) = create_overlay(&app, &args) {
-                        eprintln!("indicator: {error}");
+                        log!("indicator: {error}");
                     }
                 }
             }
@@ -285,6 +287,14 @@ fn insert(text: &str, type_it: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Opens the connection while you talk, so stopping does not pay for it.
+fn warm(state: &State) {
+    let client = state.client.clone();
+    std::thread::spawn(move || {
+        let _ = client.head("https://openrouter.ai/").timeout(Duration::from_secs(3)).send();
+    });
+}
+
 /// Escape cancels, and is only taken from other apps while recording.
 fn escape(app: &AppHandle, on: bool) {
     // From another thread: the shortcut handler holds the plugin's lock.
@@ -308,8 +318,11 @@ fn toggle(app: &AppHandle) {
     let state = app.state::<State>();
     let mut slot = state.recording.lock().unwrap();
     let Some(recording) = slot.take() else {
+        warm(&state);
+        let asked = Instant::now();
         match audio::Recording::start() {
             Ok(recording) => {
+                log!("mic open in {} ms", asked.elapsed().as_millis());
                 let levels = recording.meter();
                 *slot = Some(recording);
                 escape(app, true);
@@ -341,15 +354,16 @@ fn deliver(app: &AppHandle, wav: Vec<u8>) {
         let terms = store::terms(&app);
         let (openrouter, groq) = (key("openrouter"), key("groq"));
         let saved = store::keep(&app, &wav);
+        log!("recorded {:.1} s", wav.len() as f64 / 32_000.0);
         let mut parts = Vec::new();
         for piece in audio::split(&wav) {
             match transcribe::transcribe(&state.client, &piece, &terms, openrouter.as_deref(), groq.as_deref()) {
                 Ok((text, model)) => {
-                    eprintln!("{model} {} ms", started.elapsed().as_millis());
+                    log!("{model} {} ms", started.elapsed().as_millis());
                     parts.push(text);
                 }
                 Err(error) => {
-                    eprintln!("{error}");
+                    log!("{error}");
                     status(&app, "Failed: use Retry in the tray");
                     return;
                 }
@@ -368,11 +382,13 @@ fn deliver(app: &AppHandle, wav: Vec<u8>) {
             return;
         }
         let target = ready_to_paste();
-        eprintln!("inserting {} characters into {target}", text.len());
+        log!("inserting {} characters into {target}", text.len());
         let handle = app.clone();
         // macOS input APIs must run on the main thread.
         let _ = app.run_on_main_thread(move || match insert(&text, options.type_text) {
             Ok(()) => {
+                // Includes the pause before the clipboard is put back.
+                log!("delivered {} ms after stop", started.elapsed().as_millis());
                 store::discard(saved);
                 show(&handle, "Inserted", &text);
             }
@@ -409,6 +425,8 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![save_keys, words, save_words, overlay_close, overlay_retry])
         .setup(|app| {
+            log::init(app.path().app_data_dir()?.join("logs"));
+            log!("Whisper Desktop {}", app.package_info().version);
             // No Dock icon, and showing the overlay must not activate the app.
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -423,10 +441,11 @@ fn main() {
             let retry_item = MenuItem::with_id(app, "retry", "Retry last failed recording", true, None::<&str>)?;
             let keys = MenuItem::with_id(app, "keys", "Keys and words\u{2026}", true, None::<&str>)?;
             let updates = MenuItem::with_id(app, "update", "Check for updates", true, None::<&str>)?;
+            let logs = MenuItem::with_id(app, "logs", "Open logs", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().unwrap().clone())
-                .menu(&Menu::with_items(app, &[&retry_item, &polish, &typing, &login, &keys, &updates, &quit])?)
+                .menu(&Menu::with_items(app, &[&retry_item, &polish, &typing, &login, &keys, &updates, &logs, &quit])?)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "retry" => retry(app),
                     "polish" | "type" => {
@@ -446,6 +465,12 @@ fn main() {
                     }
                     "keys" => show_keys(app),
                     "update" => update::check(app, true),
+                    "logs" => {
+                        if let Some(dir) = log::dir() {
+                            let opener = if cfg!(windows) { "explorer" } else { "open" };
+                            let _ = std::process::Command::new(opener).arg(dir).spawn();
+                        }
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })

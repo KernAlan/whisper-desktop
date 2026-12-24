@@ -31,9 +31,11 @@ const DONE: u32 = 0x93bf7f;
 struct View {
     status: String,
     levels: [f32; BARS],
+    warning: &'static str,
+    hotkey: String,
 }
 
-static VIEW: Mutex<View> = Mutex::new(View { status: String::new(), levels: [0.0; BARS] });
+static VIEW: Mutex<View> = Mutex::new(View { status: String::new(), levels: [0.0; BARS], warning: "", hotkey: String::new() });
 /// Held while the window is created or removed, so the two never overlap.
 static TURN: Mutex<()> = Mutex::new(());
 
@@ -52,8 +54,15 @@ pub fn is_open(app: &AppHandle) -> bool {
     app.get_window(LABEL).is_some()
 }
 
-pub fn levels(levels: [f32; BARS]) {
-    VIEW.lock().unwrap().levels = levels;
+pub fn levels(levels: [f32; BARS], warning: &'static str) {
+    let mut view = VIEW.lock().unwrap();
+    view.levels = levels;
+    view.warning = warning;
+}
+
+/// The shortcut named in the window, as a person reads it.
+pub fn hotkey(label: String) {
+    VIEW.lock().unwrap().hotkey = label;
 }
 
 /// "Ready" closes the window; anything else opens it and shows that status.
@@ -63,6 +72,7 @@ pub fn set(app: &AppHandle, status: &str) {
         view.status = status.into();
         if status != "Listening" {
             view.levels = [0.0; BARS];
+            view.warning = "";
         }
     }
     let app = app.clone();
@@ -343,10 +353,12 @@ fn paint(c: &mut Canvas, regular: &Font, bold: &Font, view: &View) {
     let status = if error { "PROBLEM · AUDIO KEPT".to_string() } else { view.status.to_uppercase() };
     c.text(bold, &status, 16.0, 52.0, 12.0, color, 2.0);
     if view.status == "Listening" {
-        let key = if cfg!(target_os = "macos") { "Cmd+Shift+Space" } else { "Ctrl+Shift+Space" };
-        let hint = format!("{key} to finish · Esc cancels");
+        let (hint, color) = match view.warning {
+            "" => (format!("{} to finish · Esc cancels", view.hotkey), MUTED),
+            warning => (warning.to_string(), RECORDING),
+        };
         let span = c.width_of(regular, &hint, 11.0, 0.0);
-        c.text(regular, &hint, W - 16.0 - span, 52.0, 11.0, MUTED, 0.0);
+        c.text(regular, &hint, (W - 16.0 - span).max(130.0), 52.0, 11.0, color, 0.0);
     }
 
     // The bars, or what went wrong.

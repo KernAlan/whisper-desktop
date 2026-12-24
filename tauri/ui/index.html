@@ -20,6 +20,8 @@
   label{display:block;padding-top:8px}
   label.row{padding:8px 0;cursor:pointer}
   input[type=checkbox]{accent-color:var(--accent)}
+  select{font:inherit;font-size:12px;max-width:60%;background:var(--chip);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:4px}
+  [hidden]{display:none!important}
   #msg{color:var(--muted);margin-left:8px}
 </style>
 
@@ -31,6 +33,9 @@
 
 <h2>Options</h2>
 <div class="card">
+  <div class="row"><span class="main">Shortcut <span class="sub">tap to start and stop, or hold while you talk</span></span><button id="hotkey"></button></div>
+  <div class="row"><span class="main">Microphone</span><select id="mic"></select></div>
+  <div class="row sub bad" id="keyError" hidden></div>
   <label class="row"><input type="checkbox" data-option="login"><span class="main">Start at login</span></label>
   <label class="row"><input type="checkbox" data-option="history"><span class="main">Remember my last 20 dictations <span class="sub">on this computer only</span></span></label>
   <label class="row"><input type="checkbox" data-option="polish"><span class="main">Clean up punctuation <span class="sub">a second step, slower</span></span></label>
@@ -51,7 +56,13 @@
   const { invoke } = window.__TAURI__.core;
   const el = (id) => document.getElementById(id);
   const boxes = [...document.querySelectorAll("[data-option]")];
-  let shown = "", filled = false;
+  let shown = "", filled = false, capturing = false;
+
+  async function microphones(chosen) {
+    const names = await invoke("microphones");
+    if (chosen && !names.includes(chosen)) names.push(chosen); // unplugged, still chosen
+    el("mic").replaceChildren(new Option("System default", ""), ...names.map((name) => new Option(name, name)));
+  }
 
   function node(tag, className, text) {
     const n = document.createElement(tag);
@@ -73,6 +84,8 @@
   async function refresh() {
     const s = await invoke("snapshot");
     boxes.forEach((box) => (box.checked = s[box.dataset.option]));
+    if (!capturing) el("hotkey").textContent = s.hotkey;
+    if (document.activeElement !== el("mic")) el("mic").value = s.mic || "";
     el("about").textContent = `Version ${s.version}`;
     el("openrouter").placeholder = s.openrouter ? "Saved. Paste a new key to replace it" : "Not set";
     el("groq").placeholder = s.groq ? "Saved. Paste a new key to replace it" : "Not set";
@@ -109,6 +122,34 @@
     });
   }
 
+  async function capture(on) {
+    if (capturing === on) return;
+    capturing = on;
+    await invoke("pause_shortcut", { paused: on });
+    if (on) { el("hotkey").textContent = "Press the new keys… (Esc cancels)"; el("keyError").hidden = true; }
+    else refresh();
+  }
+  el("hotkey").onclick = () => capture(true);
+  el("hotkey").onblur = () => capture(false);
+  el("hotkey").onkeydown = async (event) => {
+    if (!capturing) return;
+    event.preventDefault();
+    if (event.code === "Escape") return capture(false);
+    if (!event.code || /^(Control|Shift|Alt|Meta)/.test(event.code)) return; // wait for the real key
+    const held = [event.ctrlKey && "Control", event.metaKey && "Super", event.altKey && "Alt", event.shiftKey && "Shift"].filter(Boolean);
+    // A bare letter or Shift+letter would be taken from ordinary typing.
+    if (!/^F\d+$/.test(event.code) && !held.some((key) => key !== "Shift")) {
+      el("keyError").textContent = "Include Ctrl, Alt or the Windows/Cmd key, or use an F key.";
+      el("keyError").hidden = false;
+      return;
+    }
+    await capture(false);
+    try { await invoke("set_shortcut", { keys: [...held, event.code].join("+") }); }
+    catch (error) { el("keyError").textContent = String(error); el("keyError").hidden = false; }
+    refresh();
+  };
+  el("mic").onchange = () => invoke("set_microphone", { name: el("mic").value });
+
   boxes.forEach((box) => (box.onchange = async () => {
     await invoke("set_option", { name: box.dataset.option, on: box.checked });
     refresh();
@@ -123,6 +164,6 @@
       refresh();
     } catch (error) { el("msg").textContent = String(error); }
   };
-  refresh();
+  invoke("snapshot").then((s) => microphones(s.mic)).then(refresh);
   setInterval(refresh, 1500);
 </script>

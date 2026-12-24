@@ -4,6 +4,7 @@
 use crate::{log::log, store, State};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
 const LABEL: &str = "settings";
 
@@ -37,6 +38,8 @@ pub struct Snapshot {
     openrouter: bool,
     groq: bool,
     words: String,
+    hotkey: String,
+    mic: Option<String>,
     failed: Vec<store::Failed>,
     recent: Vec<store::Entry>,
 }
@@ -53,6 +56,8 @@ pub fn snapshot(app: AppHandle) -> Snapshot {
         openrouter: crate::key("openrouter").is_some(),
         groq: crate::key("groq").is_some(),
         words: store::terms(&app).join("\n"),
+        hotkey: crate::readable(&options.hotkey),
+        mic: options.mic.clone(),
         failed: store::failed(&app),
         recent: store::history(&app),
     }
@@ -61,6 +66,33 @@ pub fn snapshot(app: AppHandle) -> Snapshot {
 #[tauri::command]
 pub fn set_option(app: AppHandle, name: String, on: bool) {
     crate::set_option(&app, &name, on);
+}
+
+#[tauri::command]
+pub fn microphones() -> Vec<String> {
+    crate::audio::microphones()
+}
+
+/// An empty name follows the system's default.
+#[tauri::command]
+pub fn set_microphone(app: AppHandle, name: String) {
+    let state = app.state::<State>();
+    let mut options = state.options.lock().unwrap();
+    options.mic = Some(name).filter(|n| !n.is_empty());
+    store::save(&app, &options);
+}
+
+#[tauri::command]
+pub fn set_shortcut(app: AppHandle, keys: String) -> Result<(), String> {
+    crate::set_hotkey(&app, &keys)
+}
+
+/// Let go of the shortcut while a new one is being pressed.
+#[tauri::command]
+pub fn pause_shortcut(app: AppHandle, paused: bool) {
+    let keys = app.state::<State>().options.lock().unwrap().hotkey.clone();
+    let shortcuts = app.global_shortcut();
+    let _ = if paused { shortcuts.unregister(keys.as_str()) } else { shortcuts.register(keys.as_str()) };
 }
 
 #[tauri::command]

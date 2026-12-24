@@ -19,7 +19,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, RunEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, ShortcutState};
 
-const HOTKEY: &str = "CommandOrControl+Shift+Space";
+pub(crate) const HOTKEY: &str = "CommandOrControl+Shift+Space";
 const SERVICE: &str = "whisper-desktop";
 
 struct State {
@@ -27,6 +27,8 @@ struct State {
     client: reqwest::blocking::Client,
     options: Mutex<store::Options>,
     turn: Mutex<u64>,
+    /// When the hotkey started the recording now running, to tell a hold from a tap.
+    held: Mutex<Option<Instant>>,
 }
 
 /// Environment first (for testing), then the OS credential store.
@@ -82,14 +84,54 @@ fn show_status(app: &AppHandle, title: &str) {
     });
 }
 
-/// Feeds the sound bars until the recording ends.
-fn meter(levels: impl Fn() -> Option<[f32; audio::BARS]> + Send + 'static) {
+/// Feeds the sound bars, and ends a recording that cannot go on.
+fn meter(app: &AppHandle, mut read: impl FnMut() -> Option<audio::Level> + Send + 'static) {
+    let app = app.clone();
     std::thread::spawn(move || {
-        while let Some(peaks) = levels() {
-            overlay::levels(peaks);
+        while let Some(level) = read() {
+            overlay::levels(level.peaks, level.warning);
+            if let Some(reason) = level.ended {
+                log!("recording ended: {reason}");
+                stop(&app);
+                return;
+            }
             std::thread::sleep(Duration::from_millis(33));
         }
     });
+}
+
+/// "CommandOrControl+Shift+KeyD" as a person reads it.
+fn readable(hotkey: &str) -> String {
+    let mac = cfg!(target_os = "macos");
+    hotkey
+        .split('+')
+        .map(|part| match part {
+            "CommandOrControl" => if mac { "Cmd" } else { "Ctrl" },
+            "Control" => "Ctrl",
+            "Super" => if mac { "Cmd" } else { "Win" },
+            "Alt" if mac => "Option",
+            key => key.strip_prefix("Key").or_else(|| key.strip_prefix("Digit")).unwrap_or(key),
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// Takes the new shortcut, or keeps the old one and says why.
+fn set_hotkey(app: &AppHandle, wanted: &str) -> Result<(), String> {
+    let shortcuts = app.global_shortcut();
+    let state = app.state::<State>();
+    let old = state.options.lock().unwrap().hotkey.clone();
+    let _ = shortcuts.unregister(old.as_str());
+    if let Err(error) = shortcuts.register(wanted) {
+        log!("hotkey {wanted}: {error}");
+        let _ = shortcuts.register(old.as_str());
+        return Err("Windows or another app is already using that shortcut".into());
+    }
+    overlay::hotkey(readable(wanted));
+    let mut options = state.options.lock().unwrap();
+    options.hotkey = wanted.to_string();
+    store::save(app, &options);
+    Ok(())
 }
 
 /// Delivers the newest kept recording.
@@ -249,30 +291,63 @@ fn cancel(app: &AppHandle) {
     status(app, "Ready");
 }
 
-fn toggle(app: &AppHandle) {
+/// A tap starts and a second tap stops. Holding the key stops on release.
+fn pressed(app: &AppHandle) {
+    let state = app.state::<State>();
+    if state.recording.lock().unwrap().is_some() {
+        stop(app);
+    } else if start(app) {
+        *state.held.lock().unwrap() = Some(Instant::now());
+    }
+}
+
+fn released(app: &AppHandle) {
+    let held = app.state::<State>().held.lock().unwrap().take();
+    if held.is_some_and(|since| since.elapsed() > Duration::from_millis(600)) {
+        stop(app);
+    }
+}
+
+fn start(app: &AppHandle) -> bool {
     let state = app.state::<State>();
     let mut slot = state.recording.lock().unwrap();
-    let Some(recording) = slot.take() else {
-        warm(&state);
-        let asked = Instant::now();
-        match audio::Recording::start() {
-            Ok(recording) => {
-                log!("mic open in {} ms", asked.elapsed().as_millis());
-                let levels = recording.meter();
-                *slot = Some(recording);
-                escape(app, true);
-                status(app, "Listening");
-                meter(levels);
-            }
-            Err(error) => status(app, &error),
+    warm(&state);
+    let microphone = state.options.lock().unwrap().mic.clone();
+    let asked = Instant::now();
+    match audio::Recording::start(microphone) {
+        Ok(recording) => {
+            log!("mic open in {} ms", asked.elapsed().as_millis());
+            let levels = recording.meter();
+            *slot = Some(recording);
+            drop(slot);
+            escape(app, true);
+            status(app, "Listening");
+            meter(app, levels);
+            true
         }
+        Err(error) => {
+            status(app, &error);
+            false
+        }
+    }
+}
+
+fn stop(app: &AppHandle) {
+    let state = app.state::<State>();
+    state.held.lock().unwrap().take();
+    let Some(recording) = state.recording.lock().unwrap().take() else {
         return;
     };
-    drop(slot);
     escape(app, false);
     match recording.finish() {
         // Under 0.3 s is an accidental double press.
         Ok(wav) if wav.len() < 44 + 9_600 => status(app, "Ready"),
+        Ok(wav) if audio::is_silent(&wav) => {
+            // Kept all the same, in case the microphone is only very quiet.
+            let why = "I heard nothing. Check your mic.";
+            store::note(store::keep(app, &wav).as_deref(), why);
+            status(app, why);
+        }
         Ok(wav) => deliver(app, wav),
         Err(error) => status(app, &error),
     }
@@ -328,13 +403,15 @@ fn main() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    if event.state() != ShortcutState::Pressed {
-                        return;
-                    }
+                    let down = event.state() == ShortcutState::Pressed;
                     if shortcut.key == Code::Escape {
-                        cancel(app);
+                        if down {
+                            cancel(app);
+                        }
+                    } else if down {
+                        pressed(app);
                     } else {
-                        toggle(app);
+                        released(app);
                     }
                 })
                 .build(),
@@ -344,12 +421,17 @@ fn main() {
             client: transcribe::client(),
             options: Mutex::new(Default::default()),
             turn: Default::default(),
+            held: Default::default(),
         })
         .plugin(tauri_plugin_autostart::init(Default::default(), None))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             settings::snapshot,
             settings::set_option,
+            settings::microphones,
+            settings::set_microphone,
+            settings::set_shortcut,
+            settings::pause_shortcut,
             settings::save,
             settings::retry_recording,
             settings::delete_recording,
@@ -392,7 +474,8 @@ fn main() {
                 .build(app)?;
             update::watch(app.handle());
             // Another program may hold the hotkey; say so instead of quitting.
-            match app.global_shortcut().register(HOTKEY) {
+            overlay::hotkey(readable(&options.hotkey));
+            match app.global_shortcut().register(options.hotkey.as_str()) {
                 Ok(()) => status(app.handle(), "Ready"),
                 Err(_) => status(app.handle(), "Another app is using the hotkey. Close it, then reopen."),
             }

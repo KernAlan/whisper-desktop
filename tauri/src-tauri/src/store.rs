@@ -16,13 +16,17 @@ pub struct Options {
     pub type_text: bool,
     /// Remember recent dictations, so a misplaced one can be copied again.
     pub history: bool,
+    /// The dictation shortcut, as the shortcut plugin spells it.
+    pub hotkey: String,
+    /// None follows the system's default microphone.
+    pub mic: Option<String>,
     /// Where the status window was last dragged to, in screen pixels.
     pub window: Option<(i32, i32)>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { polish: false, type_text: false, history: true, window: None }
+        Self { polish: false, type_text: false, history: true, hotkey: crate::HOTKEY.into(), mic: None, window: None }
     }
 }
 

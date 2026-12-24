@@ -1,21 +1,128 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>Settings</title>
-<style>body{font:14px system-ui;margin:20px}input,textarea{font:inherit;width:100%;margin:4px 0 14px;padding:6px;box-sizing:border-box}</style>
-<label>OpenRouter API key<input id="o" type="password"></label>
-<label>Groq API key (fallback)<input id="g" type="password"></label>
-<label>Words to spell right, one per line<textarea id="w" rows="9"></textarea></label>
-<button id="save">Save</button> <span id="msg"></span>
-<p>Ctrl+Shift+Space (Cmd+Shift+Space on a Mac) starts and stops dictation. Leave a box blank to keep the saved key.</p>
+<meta name="color-scheme" content="dark">
+<title>Whisper Desktop settings</title>
+<style>
+  :root{--ink:#ece4d3;--muted:#948a7c;--bg:#171310;--raised:#1d1813;--chip:#241e17;--line:#362c17;--accent:#d4a437;--bad:#e0655a}
+  body{font:13px "Aptos","Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--ink);margin:0;padding:16px 18px 28px}
+  h2{font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:var(--accent);margin:22px 0 8px;display:flex;justify-content:space-between;align-items:center}
+  h2:first-child{margin-top:0}
+  .card{background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:4px 12px}
+  .row{display:flex;gap:10px;align-items:center;padding:8px 0}
+  .row+.row{border-top:1px solid rgba(236,228,211,.07)}
+  .main{flex:1;min-width:0;overflow-wrap:anywhere;user-select:text}
+  .sub{color:var(--muted);font-size:11px}
+  .bad{color:var(--bad)}
+  button{font:inherit;font-size:11px;background:var(--chip);color:var(--ink);border:1px solid rgba(236,228,211,.1);border-radius:6px;padding:5px 10px;cursor:pointer}
+  button:hover{border-color:var(--accent)}
+  button.primary{background:var(--accent);color:#1d1509;font-weight:700}
+  input[type=password],textarea{font:inherit;width:100%;box-sizing:border-box;margin:4px 0 10px;padding:6px 8px;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px}
+  label{display:block;padding-top:8px}
+  label.row{padding:8px 0;cursor:pointer}
+  input[type=checkbox]{accent-color:var(--accent)}
+  #msg{color:var(--muted);margin-left:8px}
+</style>
+
+<h2>Failed recordings</h2>
+<div class="card" id="failed"></div>
+
+<h2>Recent dictations <button id="clear">Clear</button></h2>
+<div class="card" id="recent"></div>
+
+<h2>Options</h2>
+<div class="card">
+  <label class="row"><input type="checkbox" data-option="login"><span class="main">Start at login</span></label>
+  <label class="row"><input type="checkbox" data-option="history"><span class="main">Remember my last 20 dictations <span class="sub">on this computer only</span></span></label>
+  <label class="row"><input type="checkbox" data-option="polish"><span class="main">Clean up punctuation <span class="sub">a second step, slower</span></span></label>
+  <label class="row"><input type="checkbox" data-option="type_text"><span class="main">Type instead of paste <span class="sub">for apps that refuse a paste</span></span></label>
+</div>
+
+<h2>Keys and words</h2>
+<div class="card">
+  <label>OpenRouter API key<input id="openrouter" type="password" autocomplete="off"></label>
+  <label>Groq API key (fallback)<input id="groq" type="password" autocomplete="off"></label>
+  <label>Words to spell right, one per line<textarea id="words" rows="6"></textarea></label>
+  <div class="row"><button class="primary" id="save">Save</button><span id="msg"></span></div>
+</div>
+
+<p class="sub"><span id="about"></span> · <button id="logs">Open logs</button></p>
+
 <script>
   const { invoke } = window.__TAURI__.core;
-  invoke("words").then((words) => (w.value = words));
-  document.getElementById("save").onclick = async () => {
+  const el = (id) => document.getElementById(id);
+  const boxes = [...document.querySelectorAll("[data-option]")];
+  let shown = "", filled = false;
+
+  function node(tag, className, text) {
+    const n = document.createElement(tag);
+    if (className) n.className = className;
+    if (text) n.textContent = text; // never innerHTML: this is dictated text
+    return n;
+  }
+  function button(label, action) {
+    const b = node("button", "", label);
+    b.onclick = () => action(b);
+    return b;
+  }
+  const when = (ms) => new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+  function list(box, items, empty, build) {
+    box.replaceChildren(...(items.length ? items.map(build) : [node("div", "row sub", empty)]));
+  }
+
+  async function refresh() {
+    const s = await invoke("snapshot");
+    boxes.forEach((box) => (box.checked = s[box.dataset.option]));
+    el("about").textContent = `Version ${s.version}`;
+    el("openrouter").placeholder = s.openrouter ? "Saved. Paste a new key to replace it" : "Not set";
+    el("groq").placeholder = s.groq ? "Saved. Paste a new key to replace it" : "Not set";
+    if (!filled) { el("words").value = s.words; filled = true; }
+
+    const lists = JSON.stringify([s.failed, s.recent, s.history]);
+    if (lists === shown) return; // do not rebuild under the mouse
+    shown = lists;
+
+    list(el("failed"), s.failed, "Nothing failed.", (item) => {
+      const row = node("div", "row");
+      const main = node("div", "main");
+      main.append(node("div", "", `${when(item.at)} · ${item.seconds.toFixed(1)} s`), node("div", "sub bad", item.error));
+      row.append(main,
+        button("Transcribe and copy", async (b) => {
+          b.textContent = "Working…"; b.disabled = true;
+          try { await invoke("retry_recording", { id: item.id }); el("msg").textContent = "Copied to the clipboard."; }
+          catch (error) { el("msg").textContent = String(error); }
+          shown = ""; refresh();
+        }),
+        button("Delete", async () => { await invoke("delete_recording", { id: item.id }); refresh(); }));
+      return row;
+    });
+
+    list(el("recent"), s.recent, s.history ? "Nothing yet." : "Turned off.", (item) => {
+      const row = node("div", "row");
+      const main = node("div", "main");
+      main.append(node("div", "", item.text), node("div", "sub", when(item.at)));
+      row.append(main, button("Copy", async (b) => {
+        await invoke("copy", { text: item.text });
+        b.textContent = "Copied"; setTimeout(() => (b.textContent = "Copy"), 1200);
+      }));
+      return row;
+    });
+  }
+
+  boxes.forEach((box) => (box.onchange = async () => {
+    await invoke("set_option", { name: box.dataset.option, on: box.checked });
+    refresh();
+  }));
+  el("clear").onclick = async () => { await invoke("clear_recent"); refresh(); };
+  el("logs").onclick = () => invoke("open_logs");
+  el("save").onclick = async () => {
     try {
-      await invoke("save_keys", { openrouter: o.value, groq: g.value });
-      await invoke("save_words", { words: w.value });
-      o.value = g.value = "";
-      msg.textContent = "Saved.";
-    } catch (error) { msg.textContent = String(error); }
+      await invoke("save", { openrouter: el("openrouter").value, groq: el("groq").value, words: el("words").value });
+      el("openrouter").value = el("groq").value = "";
+      el("msg").textContent = "Saved.";
+      refresh();
+    } catch (error) { el("msg").textContent = String(error); }
   };
+  refresh();
+  setInterval(refresh, 1500);
 </script>

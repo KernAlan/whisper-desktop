@@ -7,19 +7,22 @@ use tauri::{AppHandle, Manager};
 
 const KEPT_RECORDINGS: usize = 10;
 const KEPT_BYTES: u64 = 100 * 1024 * 1024;
+const KEPT_ENTRIES: usize = 20;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
     pub polish: bool,
     pub type_text: bool,
+    /// Remember recent dictations, so a misplaced one can be copied again.
+    pub history: bool,
     /// Where the status window was last dragged to, in screen pixels.
     pub window: Option<(i32, i32)>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { polish: false, type_text: false, window: None }
+        Self { polish: false, type_text: false, history: true, window: None }
     }
 }
 
@@ -66,6 +69,7 @@ fn recordings(app: &AppHandle) -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "wav"))
         .collect();
     files.sort(); // named by time
     files
@@ -82,7 +86,7 @@ pub fn keep(app: &AppHandle, wav: &[u8]) -> Option<PathBuf> {
     for (age, file) in files.iter().rev().enumerate() {
         total += std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
         if age > 0 && (age >= KEPT_RECORDINGS || total > KEPT_BYTES) {
-            let _ = std::fs::remove_file(file);
+            discard(Some(file.clone()));
         }
     }
     Some(path)
@@ -90,6 +94,7 @@ pub fn keep(app: &AppHandle, wav: &[u8]) -> Option<PathBuf> {
 
 pub fn discard(path: Option<PathBuf>) {
     if let Some(path) = path {
+        let _ = std::fs::remove_file(path.with_extension("err"));
         let _ = std::fs::remove_file(path);
     }
 }
@@ -100,4 +105,89 @@ pub fn last(app: &AppHandle) -> Option<Vec<u8>> {
     let wav = std::fs::read(&path).ok()?;
     discard(Some(path));
     Some(wav)
+}
+
+/// Why a recording was not delivered, kept beside it.
+pub fn note(path: Option<&std::path::Path>, error: &str) {
+    if let Some(path) = path {
+        let short: String = error.chars().take(200).collect();
+        let _ = std::fs::write(path.with_extension("err"), short);
+    }
+}
+
+/// Ids are the digits of a file name, so a request cannot name another file.
+pub fn path(app: &AppHandle, id: &str) -> Option<PathBuf> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(dir(app).join("recovery").join(format!("{id}.wav")))
+}
+
+pub fn read(app: &AppHandle, id: &str) -> Option<Vec<u8>> {
+    std::fs::read(path(app, id)?).ok()
+}
+
+#[derive(Serialize)]
+pub struct Failed {
+    id: String,
+    at: u64,
+    seconds: f64,
+    error: String,
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Newest first. A young recording with no error is still being transcribed.
+pub fn failed(app: &AppHandle) -> Vec<Failed> {
+    recordings(app)
+        .into_iter()
+        .rev()
+        .filter_map(|file| {
+            let id = file.file_stem()?.to_str()?.to_string();
+            let at: u64 = id.parse().ok()?;
+            let error = std::fs::read_to_string(file.with_extension("err")).ok();
+            if error.is_none() && now().saturating_sub(at) < 120_000 {
+                return None;
+            }
+            let bytes = std::fs::metadata(&file).ok()?.len();
+            Some(Failed {
+                id,
+                at,
+                seconds: bytes.saturating_sub(44) as f64 / 32_000.0,
+                error: error.unwrap_or_else(|| "Not delivered".into()),
+            })
+        })
+        .collect()
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Entry {
+    at: u64,
+    text: String,
+}
+
+/// Newest first.
+pub fn history(app: &AppHandle) -> Vec<Entry> {
+    std::fs::read(dir(app).join("history.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+pub fn remember(app: &AppHandle, text: &str) {
+    if !app.state::<crate::State>().options.lock().unwrap().history {
+        return;
+    }
+    let mut entries = history(app);
+    entries.insert(0, Entry { at: now(), text: text.to_string() });
+    entries.truncate(KEPT_ENTRIES);
+    if let Ok(json) = serde_json::to_vec(&entries) {
+        let _ = std::fs::write(dir(app).join("history.json"), json);
+    }
+}
+
+pub fn clear_history(app: &AppHandle) {
+    let _ = std::fs::remove_file(dir(app).join("history.json"));
 }

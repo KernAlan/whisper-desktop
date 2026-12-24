@@ -5,9 +5,9 @@ One job: get your voice into the computer, as text, wherever the cursor is.
 - `Ctrl+Shift+Space` (`Cmd+Shift+Space` on a Mac) starts and stops. `Esc` cancels.
 - The transcript is pasted as it arrives; optional clean-up is off by default. Your clipboard is restored.
 - MAI-Transcribe through OpenRouter, with Groq Whisper as fallback.
-- Your word list (tray, Keys and words) is sent to the transcriber.
-- A recording that fails to deliver is kept (last 10). Use **Retry** in the tray.
-- Tray: clean-up on/off, type instead of paste, start at login, API keys, quit.
+- Your word list (in Settings) is sent to the transcriber.
+- A recording that fails to deliver is kept (last 10). Settings lists them; transcribe one to the clipboard, or delete it.
+- Settings (from the tray): failed recordings, your last 20 dictations (kept on this computer, can be turned off), options, API keys and words.
 
 Left out on purpose: live preview, voice editing of selected text, wake phrase,
 profiles, history, the CLI, and most settings.

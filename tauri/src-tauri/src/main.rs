@@ -5,6 +5,7 @@ mod audio;
 mod log;
 mod overlay;
 mod polish;
+mod settings;
 mod store;
 mod transcribe;
 mod update;
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri_plugin_autostart::ManagerExt;
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, ShortcutState};
 
 const HOTKEY: &str = "CommandOrControl+Shift+Space";
@@ -37,18 +38,6 @@ fn key(name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-#[tauri::command]
-fn words(app: AppHandle) -> String {
-    store::terms(&app).join("\n")
-}
-
-#[tauri::command]
-fn save_words(app: AppHandle, words: String) -> Result<(), String> {
-    let terms: Vec<String> = words.lines().map(str::trim).filter(|w| !w.is_empty()).map(String::from).collect();
-    store::save_terms(&app, &terms)
-}
-
-#[tauri::command]
 fn save_keys(openrouter: String, groq: String) -> Result<(), String> {
     for (name, value) in [("openrouter", openrouter), ("groq", groq)] {
         if value.trim().is_empty() {
@@ -118,15 +107,58 @@ fn retry(app: &AppHandle) {
     }
 }
 
-fn show_keys(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("keys") {
-        let _ = window.set_focus();
+/// The tray's check marks, kept in step with the Settings window.
+struct Toggles {
+    polish: CheckMenuItem<tauri::Wry>,
+    typing: CheckMenuItem<tauri::Wry>,
+    login: CheckMenuItem<tauri::Wry>,
+}
+
+fn set_option(app: &AppHandle, name: &str, on: bool) {
+    let toggles = app.state::<Toggles>();
+    if name == "login" {
+        let manager = app.autolaunch();
+        let _ = if on { manager.enable() } else { manager.disable() };
+        let _ = toggles.login.set_checked(manager.is_enabled().unwrap_or(false));
         return;
     }
-    let _ = WebviewWindowBuilder::new(app, "keys", WebviewUrl::App("index.html".into()))
-        .title("Whisper Desktop settings")
-        .inner_size(420.0, 520.0)
-        .build();
+    let state = app.state::<State>();
+    let mut options = state.options.lock().unwrap();
+    match name {
+        "polish" => options.polish = on,
+        "type_text" => options.type_text = on,
+        "history" => options.history = on,
+        _ => return,
+    }
+    store::save(app, &options);
+    let _ = toggles.polish.set_checked(options.polish);
+    let _ = toggles.typing.set_checked(options.type_text);
+    if name == "history" && !on {
+        store::clear_history(app);
+    }
+}
+
+/// Audio to final text, piece by piece.
+fn transcribe_all(app: &AppHandle, wav: &[u8]) -> Result<String, String> {
+    let started = Instant::now();
+    let state = app.state::<State>();
+    let polish_on = state.options.lock().unwrap().polish;
+    let terms = store::terms(app);
+    let (openrouter, groq) = (key("openrouter"), key("groq"));
+    let mut parts = Vec::new();
+    for piece in audio::split(wav) {
+        let (text, model) = transcribe::transcribe(&state.client, &piece, &terms, openrouter.as_deref(), groq.as_deref())?;
+        log!("{model} {} ms", started.elapsed().as_millis());
+        parts.push(text);
+    }
+    let mut text = parts.join(" ").trim().to_string();
+    if let (true, Some(key)) = (polish_on, groq.as_deref()) {
+        if !text.is_empty() {
+            status(app, "Cleaning up");
+            text = polish::polish(&state.client, key, &text, &terms);
+        }
+    }
+    Ok(text)
 }
 
 /// A modifier still held from the hotkey would turn Ctrl+V into another shortcut.
@@ -252,57 +284,47 @@ fn deliver(app: &AppHandle, wav: Vec<u8>) {
     let app = app.clone();
     std::thread::spawn(move || {
         let started = Instant::now();
-        let state = app.state::<State>();
-        let options = state.options.lock().unwrap().clone();
-        let terms = store::terms(&app);
-        let (openrouter, groq) = (key("openrouter"), key("groq"));
         let saved = store::keep(&app, &wav);
         log!("recorded {:.1} s", wav.len() as f64 / 32_000.0);
-        let mut parts = Vec::new();
-        for piece in audio::split(&wav) {
-            match transcribe::transcribe(&state.client, &piece, &terms, openrouter.as_deref(), groq.as_deref()) {
-                Ok((text, model)) => {
-                    log!("{model} {} ms", started.elapsed().as_millis());
-                    parts.push(text);
-                }
-                Err(error) => {
-                    log!("{error}");
-                    status(&app, "Failed: use Retry in the tray");
-                    return;
-                }
+        let text = match transcribe_all(&app, &wav) {
+            Ok(text) => text,
+            Err(error) => {
+                log!("{error}");
+                store::note(saved.as_deref(), &error);
+                status(&app, "Failed. Open Settings from the tray to retry.");
+                return;
             }
-        }
-        let mut text = parts.join(" ").trim().to_string();
-        if let (true, Some(key)) = (options.polish, groq.as_deref()) {
-            if !text.is_empty() {
-                status(&app, "Cleaning up");
-                text = polish::polish(&state.client, key, &text, &terms);
-            }
-        }
+        };
         if text.is_empty() {
             store::discard(saved);
             status(&app, "Ready");
             return;
         }
+        // Remembered before pasting, so it can be copied if it lands wrong.
+        store::remember(&app, &text);
+        let type_it = app.state::<State>().options.lock().unwrap().type_text;
         let target = ready_to_paste();
         log!("inserting {} characters into {target}", text.len());
         let handle = app.clone();
         // macOS input APIs must run on the main thread.
-        let _ = app.run_on_main_thread(move || match insert(&text, options.type_text) {
+        let _ = app.run_on_main_thread(move || match insert(&text, type_it) {
             Ok(()) => {
                 // Includes the pause before the clipboard is put back.
                 log!("delivered {} ms after stop", started.elapsed().as_millis());
                 store::discard(saved);
                 status(&handle, "Inserted");
             }
-            Err(error) => status(&handle, &error),
+            Err(error) => {
+                store::note(saved.as_deref(), &error);
+                status(&handle, &error);
+            }
         });
     });
 }
 
 fn main() {
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_keys(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| settings::show(app)))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -325,7 +347,16 @@ fn main() {
         })
         .plugin(tauri_plugin_autostart::init(Default::default(), None))
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![save_keys, words, save_words])
+        .invoke_handler(tauri::generate_handler![
+            settings::snapshot,
+            settings::set_option,
+            settings::save,
+            settings::retry_recording,
+            settings::delete_recording,
+            settings::clear_recent,
+            settings::copy,
+            settings::open_logs
+        ])
         .setup(|app| {
             log::init(app.path().app_data_dir()?.join("logs"));
             log!("Whisper Desktop {}", app.package_info().version);
@@ -340,39 +371,21 @@ fn main() {
             let polish = check("polish", "Clean up punctuation", options.polish)?;
             let typing = check("type", "Type instead of paste", options.type_text)?;
             let login = check("login", "Start at login", app.autolaunch().is_enabled().unwrap_or(false))?;
+            app.manage(Toggles { polish: polish.clone(), typing: typing.clone(), login: login.clone() });
+            let open = MenuItem::with_id(app, "settings", "Settings\u{2026}", true, None::<&str>)?;
             let retry_item = MenuItem::with_id(app, "retry", "Retry last failed recording", true, None::<&str>)?;
-            let keys = MenuItem::with_id(app, "keys", "Keys and words\u{2026}", true, None::<&str>)?;
             let updates = MenuItem::with_id(app, "update", "Check for updates", true, None::<&str>)?;
-            let logs = MenuItem::with_id(app, "logs", "Open logs", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().unwrap().clone())
-                .menu(&Menu::with_items(app, &[&retry_item, &polish, &typing, &login, &keys, &updates, &logs, &quit])?)
+                .menu(&Menu::with_items(app, &[&open, &retry_item, &polish, &typing, &login, &updates, &quit])?)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
+                    "settings" => settings::show(app),
                     "retry" => retry(app),
-                    "polish" | "type" => {
-                        let state = app.state::<State>();
-                        let mut options = state.options.lock().unwrap();
-                        options.polish = polish.is_checked().unwrap_or(true);
-                        options.type_text = typing.is_checked().unwrap_or(false);
-                        store::save(app, &options);
-                    }
-                    "login" => {
-                        let manager = app.autolaunch();
-                        let _ = if login.is_checked().unwrap_or(false) {
-                            manager.enable()
-                        } else {
-                            manager.disable()
-                        };
-                    }
-                    "keys" => show_keys(app),
+                    "polish" => set_option(app, "polish", polish.is_checked().unwrap_or(false)),
+                    "type" => set_option(app, "type_text", typing.is_checked().unwrap_or(false)),
+                    "login" => set_option(app, "login", login.is_checked().unwrap_or(false)),
                     "update" => update::check(app, true),
-                    "logs" => {
-                        if let Some(dir) = log::dir() {
-                            let opener = if cfg!(windows) { "explorer" } else { "open" };
-                            let _ = std::process::Command::new(opener).arg(dir).spawn();
-                        }
-                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -384,14 +397,14 @@ fn main() {
                 Err(_) => status(app.handle(), "Another app is using the hotkey. Close it, then reopen."),
             }
             if key("openrouter").is_none() && key("groq").is_none() {
-                show_keys(app.handle());
+                settings::show(app.handle());
             }
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("failed to start");
 
-    // Closing the keys window must not quit a tray app.
+    // Closing the settings window must not quit a tray app.
     app.run(|_, event| {
         if let RunEvent::ExitRequested { code: None, api, .. } = event {
             api.prevent_exit();

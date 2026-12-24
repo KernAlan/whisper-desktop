@@ -1,13 +1,13 @@
 [package]
 name = "whisper-desktop"
-version = "2.0.1"
+version = "2.0.2"
 edition = "2021"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "unstable"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "native-tls"] }
@@ -21,6 +21,8 @@ cpal = "0.16"
 arboard = "3"
 enigo = "0.5"
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
+softbuffer = "0.4"
+fontdue = "0.9"
 
 [profile.release]
 strip = true
@@ -29,3 +31,4 @@ codegen-units = 1
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+

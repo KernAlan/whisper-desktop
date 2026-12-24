@@ -6,6 +6,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::{mpsc, Arc, Mutex};
 
 const RATE: u32 = 16_000;
+/// A forgotten recording stops growing here (about 230 MB at 48 kHz).
+const MAX_MINUTES: usize = 20;
 
 pub const BARS: usize = 31;
 
@@ -70,12 +72,13 @@ fn open() -> Result<(cpal::Stream, Samples, u32), String> {
     let rate = config.sample_rate().0;
     let channels = config.channels() as usize;
     let samples: Samples = Default::default();
+    let most = rate as usize * 60 * MAX_MINUTES;
     let stream = match config.sample_format() {
-        cpal::SampleFormat::F32 => build(&device, &config.into(), channels, samples.clone(), |s: f32| s),
-        cpal::SampleFormat::I16 => build(&device, &config.into(), channels, samples.clone(), |s: i16| {
+        cpal::SampleFormat::F32 => build(&device, &config.into(), channels, samples.clone(), most, |s: f32| s),
+        cpal::SampleFormat::I16 => build(&device, &config.into(), channels, samples.clone(), most, |s: i16| {
             s as f32 / 32768.0
         }),
-        cpal::SampleFormat::I32 => build(&device, &config.into(), channels, samples.clone(), |s: i32| {
+        cpal::SampleFormat::I32 => build(&device, &config.into(), channels, samples.clone(), most, |s: i32| {
             s as f32 / 2_147_483_648.0
         }),
         other => return Err(format!("Unsupported microphone format {other}")),
@@ -89,6 +92,7 @@ fn build<T: cpal::SizedSample + Send + 'static>(
     config: &cpal::StreamConfig,
     channels: usize,
     samples: Samples,
+    most: usize,
     to_f32: fn(T) -> f32,
 ) -> Result<cpal::Stream, String> {
     device
@@ -96,7 +100,7 @@ fn build<T: cpal::SizedSample + Send + 'static>(
             config,
             move |data: &[T], _| {
                 let mut out = samples.lock().unwrap();
-                for frame in data.chunks(channels) {
+                for frame in data.chunks(channels).take(most.saturating_sub(out.len())) {
                     out.push(frame.iter().map(|&s| to_f32(s)).sum::<f32>() / frame.len() as f32);
                 }
             },

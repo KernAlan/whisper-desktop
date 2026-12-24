@@ -34,7 +34,7 @@ pub fn check(app: &AppHandle, asked: bool) {
                 };
                 // Never restart in the middle of a dictation.
                 while app.state::<crate::State>().recording.lock().unwrap().is_some()
-                    || app.get_webview_window("overlay").is_some()
+                    || crate::overlay::is_open(&app)
                 {
                     std::thread::sleep(Duration::from_secs(5));
                 }

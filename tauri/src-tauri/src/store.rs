@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
 const KEPT_RECORDINGS: usize = 10;
+const KEPT_BYTES: u64 = 100 * 1024 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -76,8 +77,13 @@ pub fn keep(app: &AppHandle, wav: &[u8]) -> Option<PathBuf> {
     let path = dir(app).join("recovery").join(format!("{now:015}.wav"));
     std::fs::write(&path, wav).ok()?;
     let files = recordings(app);
-    for old in files.iter().take(files.len().saturating_sub(KEPT_RECORDINGS)) {
-        let _ = std::fs::remove_file(old);
+    // Newest first; the one just written is always kept.
+    let mut total = 0;
+    for (age, file) in files.iter().rev().enumerate() {
+        total += std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
+        if age > 0 && (age >= KEPT_RECORDINGS || total > KEPT_BYTES) {
+            let _ = std::fs::remove_file(file);
+        }
     }
     Some(path)
 }

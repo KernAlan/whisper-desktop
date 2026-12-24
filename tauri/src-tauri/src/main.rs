@@ -3,6 +3,7 @@
 
 mod audio;
 mod log;
+mod overlay;
 mod polish;
 mod store;
 mod transcribe;
@@ -24,8 +25,7 @@ struct State {
     recording: Mutex<Option<audio::Recording>>,
     client: reqwest::blocking::Client,
     options: Mutex<store::Options>,
-    wanted: Mutex<(u64, String, String)>,
-    ui: Mutex<()>,
+    turn: Mutex<u64>,
 }
 
 /// Environment first (for testing), then the OS credential store.
@@ -69,135 +69,42 @@ fn show(app: &AppHandle, title: &str, text: &str) {
     if let Some(tray) = app.tray_by_id("main") {
         let _ = tray.set_tooltip(Some(format!("Whisper Desktop: {title}")));
     }
-    overlay(app, title, text);
+    show_status(app, title, text);
     log!("{title}");
 }
 
-/// Shown while listening, working, and briefly afterwards. The window exists only
-/// then, so the web view costs nothing at idle. It never takes focus.
-fn overlay(app: &AppHandle, title: &str, text: &str) {
+/// The status window appears while listening or working and briefly afterwards.
+fn show_status(app: &AppHandle, title: &str, text: &str) {
     let state = app.state::<State>();
     let turn = {
-        let mut wanted = state.wanted.lock().unwrap();
-        *wanted = (wanted.0 + 1, title.to_string(), text.to_string());
-        wanted.0
+        let mut turn = state.turn.lock().unwrap();
+        *turn += 1;
+        *turn
+    };
+    overlay::set(app, title, text);
+    // "Inserted" and errors close themselves.
+    let linger = match title {
+        "Ready" | "Listening" | "Transcribing" | "Cleaning up" => return,
+        "Inserted" => Duration::from_millis(900),
+        _ => Duration::from_secs(8),
     };
     let app = app.clone();
-    let title = title.to_string();
-    // Off the event thread: creating a window from a handler deadlocks on Windows.
     std::thread::spawn(move || {
-        {
-            let state = app.state::<State>();
-            let _turn = state.ui.lock().unwrap();
-            let (_, title, text) = state.wanted.lock().unwrap().clone();
-            let window = app.get_webview_window("overlay");
-            let args = serde_json::json!([title, text]);
-            match (title.as_str(), window) {
-                ("Ready", Some(window)) => {
-                    remember_position(&app, &window);
-                    let _ = window.destroy();
-                }
-                ("Ready", None) => {}
-                (_, Some(window)) => {
-                    let _ = window.eval(format!("window.show?.(...{args})"));
-                }
-                (_, None) => {
-                    if let Err(error) = create_overlay(&app, &args) {
-                        log!("indicator: {error}");
-                    }
-                }
-            }
-        }
-        // "Inserted" and errors close themselves.
-        let linger = match title.as_str() {
-            "Ready" | "Listening" | "Transcribing" | "Cleaning up" => return,
-            "Inserted" => Duration::from_millis(900),
-            _ => Duration::from_secs(8),
-        };
         std::thread::sleep(linger);
-        if app.state::<State>().wanted.lock().unwrap().0 == turn {
+        if *app.state::<State>().turn.lock().unwrap() == turn {
             status(&app, "Ready");
         }
     });
 }
 
-fn remember_position(app: &AppHandle, window: &tauri::WebviewWindow) {
-    let Ok(at) = window.outer_position() else {
-        return;
-    };
-    let state = app.state::<State>();
-    let mut options = state.options.lock().unwrap();
-    if options.window != Some((at.x, at.y)) {
-        options.window = Some((at.x, at.y));
-        store::save(app, &options);
-    }
-}
-
-/// Where it was last left, if that is still on a screen; else the bottom right.
-fn place(app: &AppHandle, window: &tauri::WebviewWindow) -> tauri::Result<()> {
-    let saved = app.state::<State>().options.lock().unwrap().window;
-    let on_screen = |&(x, y): &(i32, i32)| {
-        app.available_monitors().unwrap_or_default().iter().any(|monitor| {
-            let area = monitor.work_area();
-            let right = area.position.x + area.size.width as i32;
-            let bottom = area.position.y + area.size.height as i32;
-            x >= area.position.x && y >= area.position.y && x < right - 50 && y < bottom - 50
-        })
-    };
-    if let Some((x, y)) = saved.filter(on_screen) {
-        return window.set_position(tauri::PhysicalPosition::new(x, y));
-    }
-    if let Some(monitor) = app.primary_monitor()? {
-        let area = monitor.work_area(); // excludes the taskbar and Dock
-        let size = window.outer_size()?;
-        let margin = (16.0 * monitor.scale_factor()) as i32;
-        window.set_position(tauri::PhysicalPosition::new(
-            area.position.x + area.size.width as i32 - size.width as i32 - margin,
-            area.position.y + area.size.height as i32 - size.height as i32 - margin,
-        ))?;
-    }
-    Ok(())
-}
-
-fn create_overlay(app: &AppHandle, args: &serde_json::Value) -> tauri::Result<()> {
-    let (width, height) = (380.0, 224.0);
-    let window = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
-        .initialization_script(format!("window.initial = {args};"))
-        .inner_size(width, height)
-        .decorations(false)
-        .resizable(false)
-        .always_on_top(true)
-        .visible_on_all_workspaces(true)
-        .skip_taskbar(true)
-        .focused(false)
-        .focusable(false)
-        .visible(false)
-        .build()?;
-    place(app, &window)?;
-    window.show()
-}
-
 /// Feeds the sound bars until the recording ends.
-fn meter(app: &AppHandle, levels: impl Fn() -> Option<[f32; audio::BARS]> + Send + 'static) {
-    let app = app.clone();
+fn meter(levels: impl Fn() -> Option<[f32; audio::BARS]> + Send + 'static) {
     std::thread::spawn(move || {
         while let Some(peaks) = levels() {
-            if let Some(window) = app.get_webview_window("overlay") {
-                let _ = window.eval(format!("window.level?.({})", serde_json::json!(peaks.to_vec())));
-            }
-            std::thread::sleep(Duration::from_millis(50));
+            overlay::levels(peaks);
+            std::thread::sleep(Duration::from_millis(33));
         }
     });
-}
-
-#[tauri::command]
-fn overlay_close(app: AppHandle) {
-    cancel(&app);
-}
-
-#[tauri::command]
-fn overlay_retry(app: AppHandle) {
-    retry(&app);
 }
 
 /// Delivers the newest kept recording.
@@ -327,7 +234,7 @@ fn toggle(app: &AppHandle) {
                 *slot = Some(recording);
                 escape(app, true);
                 status(app, "Listening");
-                meter(app, levels);
+                meter(levels);
             }
             Err(error) => status(app, &error),
         }
@@ -418,12 +325,11 @@ fn main() {
             recording: Mutex::new(None),
             client: transcribe::client(),
             options: Mutex::new(Default::default()),
-            wanted: Default::default(),
-            ui: Default::default(),
+            turn: Default::default(),
         })
         .plugin(tauri_plugin_autostart::init(Default::default(), None))
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![save_keys, words, save_words, overlay_close, overlay_retry])
+        .invoke_handler(tauri::generate_handler![save_keys, words, save_words])
         .setup(|app| {
             log::init(app.path().app_data_dir()?.join("logs"));
             log!("Whisper Desktop {}", app.package_info().version);

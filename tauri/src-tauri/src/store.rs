@@ -30,7 +30,7 @@ impl Default for Options {
     }
 }
 
-fn dir(app: &AppHandle) -> PathBuf {
+pub fn dir(app: &AppHandle) -> PathBuf {
     let dir = app.path().app_data_dir().expect("app data folder");
     let _ = std::fs::create_dir_all(dir.join("recovery"));
     dir

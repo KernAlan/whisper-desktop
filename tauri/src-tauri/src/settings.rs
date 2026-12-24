@@ -53,8 +53,8 @@ pub fn snapshot(app: AppHandle) -> Snapshot {
         type_text: options.type_text,
         history: options.history,
         login: app.autolaunch().is_enabled().unwrap_or(false),
-        openrouter: crate::key("openrouter").is_some(),
-        groq: crate::key("groq").is_some(),
+        openrouter: crate::keys::get(&app, "openrouter").is_some(),
+        groq: crate::keys::get(&app, "groq").is_some(),
         words: store::terms(&app).join("\n"),
         hotkey: crate::readable(&options.hotkey),
         mic: options.mic.clone(),
@@ -97,7 +97,7 @@ pub fn pause_shortcut(app: AppHandle, paused: bool) {
 
 #[tauri::command]
 pub fn save(app: AppHandle, openrouter: String, groq: String, words: String) -> Result<(), String> {
-    crate::save_keys(openrouter, groq)?;
+    crate::keys::save(&app, openrouter, groq)?;
     let terms: Vec<String> = words.lines().map(str::trim).filter(|w| !w.is_empty()).map(String::from).collect();
     store::save_terms(&app, &terms)
 }

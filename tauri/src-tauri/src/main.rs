@@ -80,6 +80,7 @@ fn overlay(app: &AppHandle, title: &str, text: &str) {
             let args = serde_json::json!([title, text]);
             match (title.as_str(), window) {
                 ("Ready", Some(window)) => {
+                    remember_position(&app, &window);
                     let _ = window.destroy();
                 }
                 ("Ready", None) => {}
@@ -106,12 +107,48 @@ fn overlay(app: &AppHandle, title: &str, text: &str) {
     });
 }
 
+fn remember_position(app: &AppHandle, window: &tauri::WebviewWindow) {
+    let Ok(at) = window.outer_position() else {
+        return;
+    };
+    let state = app.state::<State>();
+    let mut options = state.options.lock().unwrap();
+    if options.window != Some((at.x, at.y)) {
+        options.window = Some((at.x, at.y));
+        store::save(app, &options);
+    }
+}
+
+/// Where it was last left, if that is still on a screen; else the bottom right.
+fn place(app: &AppHandle, window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let saved = app.state::<State>().options.lock().unwrap().window;
+    let on_screen = |&(x, y): &(i32, i32)| {
+        app.available_monitors().unwrap_or_default().iter().any(|monitor| {
+            let area = monitor.work_area();
+            let right = area.position.x + area.size.width as i32;
+            let bottom = area.position.y + area.size.height as i32;
+            x >= area.position.x && y >= area.position.y && x < right - 50 && y < bottom - 50
+        })
+    };
+    if let Some((x, y)) = saved.filter(on_screen) {
+        return window.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+    if let Some(monitor) = app.primary_monitor()? {
+        let area = monitor.work_area(); // excludes the taskbar and Dock
+        let size = window.outer_size()?;
+        let margin = (16.0 * monitor.scale_factor()) as i32;
+        window.set_position(tauri::PhysicalPosition::new(
+            area.position.x + area.size.width as i32 - size.width as i32 - margin,
+            area.position.y + area.size.height as i32 - size.height as i32 - margin,
+        ))?;
+    }
+    Ok(())
+}
+
 fn create_overlay(app: &AppHandle, args: &serde_json::Value) -> tauri::Result<()> {
     let (width, height) = (380.0, 224.0);
-    let asked = Instant::now();
-    let mut builder = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
+    let window = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
         .initialization_script(format!("window.initial = {args};"))
-        .on_page_load(move |_, _| eprintln!("indicator loaded in {} ms", asked.elapsed().as_millis()))
         .inner_size(width, height)
         .decorations(false)
         .resizable(false)
@@ -119,17 +156,11 @@ fn create_overlay(app: &AppHandle, args: &serde_json::Value) -> tauri::Result<()
         .visible_on_all_workspaces(true)
         .skip_taskbar(true)
         .focused(false)
-        .focusable(false);
-    if let Some(monitor) = app.primary_monitor()? {
-        let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
-        let origin = monitor.position().to_logical::<f64>(monitor.scale_factor());
-        builder = builder.position(
-            origin.x + (size.width - width) / 2.0,
-            origin.y + size.height - height - 90.0,
-        );
-    }
-    builder.build()?;
-    Ok(())
+        .focusable(false)
+        .visible(false)
+        .build()?;
+    place(app, &window)?;
+    window.show()
 }
 
 /// Feeds the sound bars until the recording ends.

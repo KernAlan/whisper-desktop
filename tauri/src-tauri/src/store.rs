@@ -12,11 +12,13 @@ const KEPT_RECORDINGS: usize = 10;
 pub struct Options {
     pub polish: bool,
     pub type_text: bool,
+    /// Where the status window was last dragged to, in screen pixels.
+    pub window: Option<(i32, i32)>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { polish: true, type_text: false }
+        Self { polish: true, type_text: false, window: None }
     }
 }
 

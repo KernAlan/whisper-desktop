@@ -3,7 +3,7 @@
 <style>
   :root{--ink:#ece4d3;--muted:#948a7c;--faint:#6d6355;--bg:#171310;--raised:#1d1813;--chip:#241e17;
         --line:rgba(212,164,55,.14);--accent:#d4a437;--bright:#ecc45f;--recording:#e0655a;--working:#d9b04a;--done:#93bf7f}
-  html,body{height:100%;margin:0;overflow:hidden;cursor:default;user-select:none;-webkit-user-select:none;box-sizing:border-box}
+  html,body{height:100%;margin:0;overflow:hidden;cursor:move;user-select:none;-webkit-user-select:none;box-sizing:border-box}
   body{font-family:"Aptos","Segoe UI",system-ui,sans-serif;color:var(--ink);display:flex;flex-direction:column;
        background:radial-gradient(120% 90% at 50% 0%,rgba(212,164,55,.06),transparent 60%),var(--bg);
        border:1px solid rgba(212,164,55,.22)}
@@ -60,6 +60,12 @@
     if (phase !== "recording") window.level(new Array(31).fill(0));
   };
 
+  // Drag the window by anything that is not a button.
+  addEventListener("mousedown", (event) => {
+    if (event.button === 0 && !event.target.closest("button")) {
+      window.__TAURI__.window.getCurrentWindow().startDragging();
+    }
+  });
   el("close").onclick = () => invoke("overlay_close");
   el("retry").onclick = () => invoke("overlay_retry");
   window.show(...(window.initial || ["Listening", ""]));

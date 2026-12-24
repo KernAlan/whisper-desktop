@@ -1,1 +1,1 @@
-{ "identifier": "default", "windows": ["keys", "overlay"], "permissions": ["core:default"] }
+{ "identifier": "default", "windows": ["keys", "overlay"], "permissions": ["core:default", "core:window:allow-start-dragging"] }

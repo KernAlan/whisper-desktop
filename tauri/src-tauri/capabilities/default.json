@@ -1,1 +1,1 @@
-{ "identifier": "default", "windows": ["keys"], "permissions": ["core:default"] }
+{ "identifier": "default", "windows": ["keys", "overlay"], "permissions": ["core:default"] }

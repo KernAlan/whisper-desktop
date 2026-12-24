@@ -20,6 +20,6 @@ jobs:
         working-directory: tauri
       - uses: actions/upload-artifact@v4
         with:
-          name: whisper-lite-mac
+          name: whisper-desktop-mac
           path: tauri/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error

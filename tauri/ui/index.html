@@ -5,7 +5,7 @@
 <label>OpenRouter API key<input id="o" type="password"></label>
 <label>Groq API key (fallback)<input id="g" type="password"></label>
 <button id="save">Save</button> <span id="msg"></span>
-<p>Alt+Shift+Space starts and stops dictation. Leave a box blank to keep the saved key.</p>
+<p>Ctrl+Shift+Space (Cmd+Shift+Space on a Mac) starts and stops dictation. Leave a box blank to keep the saved key.</p>
 <script>
   const { invoke } = window.__TAURI__.core;
   document.getElementById("save").onclick = async () => {

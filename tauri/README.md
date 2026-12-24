@@ -1,8 +1,8 @@
-# Whisper Desktop Lite (Tauri trial)
+# Whisper Desktop 2 (Tauri)
 
 One job: get your voice into the computer, as text, wherever the cursor is.
 
-- `Alt+Shift+Space` (`Option+Shift+Space` on a Mac) starts and stops. `Esc` cancels.
+- `Ctrl+Shift+Space` (`Cmd+Shift+Space` on a Mac) starts and stops. `Esc` cancels.
 - Text is punctuated without changing your words, then pasted. Your clipboard is restored.
 - MAI-Transcribe through OpenRouter, with Groq Whisper as fallback.
 - `dictionary.json` from the Electron app is used for spellings during clean-up.
@@ -15,7 +15,7 @@ profiles, history, the CLI, and most settings.
 ## Install
 
 - Windows: `cargo build --release` in `src-tauri/`.
-- Mac: download the `whisper-lite-mac` artifact from the "Tauri Mac build" workflow.
+- Mac: download the `whisper-desktop-mac` artifact from the "Tauri Mac build" workflow.
   The build is not notarized, so after copying it to Applications run
-  `xattr -dr com.apple.quarantine "/Applications/Whisper Desktop Lite.app"`.
+  `xattr -dr com.apple.quarantine "/Applications/Whisper Desktop.app"`.
   Allow Microphone and Accessibility when asked.

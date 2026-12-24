@@ -14,14 +14,14 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, ShortcutState};
 
-const HOTKEY: &str = "Alt+Shift+Space"; // differs from the Electron app, so both can run
-const SERVICE: &str = "whisper-desktop-lite";
+const HOTKEY: &str = "CommandOrControl+Shift+Space";
+const SERVICE: &str = "whisper-desktop";
 
 struct State {
     recording: Mutex<Option<audio::Recording>>,
     client: reqwest::blocking::Client,
     options: Mutex<store::Options>,
-    wanted: Mutex<String>,
+    wanted: Mutex<(u64, String, String)>,
     ui: Mutex<()>,
 }
 
@@ -48,20 +48,26 @@ fn save_keys(openrouter: String, groq: String) -> Result<(), String> {
 }
 
 fn status(app: &AppHandle, title: &str) {
+    show(app, title, "");
+}
+
+fn show(app: &AppHandle, title: &str, text: &str) {
     if let Some(tray) = app.tray_by_id("main") {
-        let _ = tray.set_tooltip(Some(format!("Whisper Lite: {title}")));
-        // The macOS menu bar can show text beside the icon; Windows ignores it.
-        let _ = tray.set_title(Some(if title == "Ready" { "" } else { title }));
+        let _ = tray.set_tooltip(Some(format!("Whisper Desktop: {title}")));
     }
-    overlay(app, title);
+    overlay(app, title, text);
     eprintln!("{title}");
 }
 
-/// Shown while listening or working, and for errors. The window exists only then,
-/// so the web view costs nothing at idle. It never takes focus.
-fn overlay(app: &AppHandle, title: &str) {
+/// Shown while listening, working, and briefly afterwards. The window exists only
+/// then, so the web view costs nothing at idle. It never takes focus.
+fn overlay(app: &AppHandle, title: &str, text: &str) {
     let state = app.state::<State>();
-    *state.wanted.lock().unwrap() = title.to_string();
+    let turn = {
+        let mut wanted = state.wanted.lock().unwrap();
+        *wanted = (wanted.0 + 1, title.to_string(), text.to_string());
+        wanted.0
+    };
     let app = app.clone();
     let title = title.to_string();
     // Off the event thread: creating a window from a handler deadlocks on Windows.
@@ -69,38 +75,43 @@ fn overlay(app: &AppHandle, title: &str) {
         {
             let state = app.state::<State>();
             let _turn = state.ui.lock().unwrap();
-            let wanted = state.wanted.lock().unwrap().clone();
+            let (_, title, text) = state.wanted.lock().unwrap().clone();
             let window = app.get_webview_window("overlay");
-            let text = serde_json::Value::from(wanted.as_str());
-            match (wanted.as_str(), window) {
+            let args = serde_json::json!([title, text]);
+            match (title.as_str(), window) {
                 ("Ready", Some(window)) => {
                     let _ = window.destroy();
                 }
                 ("Ready", None) => {}
                 (_, Some(window)) => {
-                    let _ = window.eval(format!("window.show({text})"));
+                    let _ = window.eval(format!("window.show?.(...{args})"));
                 }
                 (_, None) => {
-                    if let Err(error) = create_overlay(&app, &text) {
+                    if let Err(error) = create_overlay(&app, &args) {
                         eprintln!("indicator: {error}");
                     }
                 }
             }
         }
-        // Errors clear themselves.
-        if !["Ready", "Listening", "Working"].contains(&title.as_str()) {
-            std::thread::sleep(Duration::from_secs(5));
-            if *app.state::<State>().wanted.lock().unwrap() == title {
-                status(&app, "Ready");
-            }
+        // "Inserted" and errors close themselves.
+        let linger = match title.as_str() {
+            "Ready" | "Listening" | "Transcribing" | "Cleaning up" => return,
+            "Inserted" => Duration::from_millis(900),
+            _ => Duration::from_secs(8),
+        };
+        std::thread::sleep(linger);
+        if app.state::<State>().wanted.lock().unwrap().0 == turn {
+            status(&app, "Ready");
         }
     });
 }
 
-fn create_overlay(app: &AppHandle, text: &serde_json::Value) -> tauri::Result<()> {
-    let (width, height) = (240.0, 40.0);
+fn create_overlay(app: &AppHandle, args: &serde_json::Value) -> tauri::Result<()> {
+    let (width, height) = (380.0, 224.0);
+    let asked = Instant::now();
     let mut builder = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
-        .initialization_script(format!("window.initial = {text};"))
+        .initialization_script(format!("window.initial = {args};"))
+        .on_page_load(move |_, _| eprintln!("indicator loaded in {} ms", asked.elapsed().as_millis()))
         .inner_size(width, height)
         .decorations(false)
         .resizable(false)
@@ -121,13 +132,51 @@ fn create_overlay(app: &AppHandle, text: &serde_json::Value) -> tauri::Result<()
     Ok(())
 }
 
+/// Feeds the sound bars until the recording ends.
+fn meter(app: &AppHandle, levels: impl Fn() -> Option<[f32; audio::BARS]> + Send + 'static) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        while let Some(peaks) = levels() {
+            if let Some(window) = app.get_webview_window("overlay") {
+                let _ = window.eval(format!("window.level?.({})", serde_json::json!(peaks.to_vec())));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+}
+
+#[tauri::command]
+fn overlay_close(app: AppHandle) {
+    cancel(&app);
+}
+
+#[tauri::command]
+fn overlay_retry(app: AppHandle) {
+    retry(&app);
+}
+
+/// Delivers the newest kept recording.
+fn retry(app: &AppHandle) {
+    match store::last(app) {
+        // A short pause lets focus return to the app being typed in.
+        Some(wav) => {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                deliver(&app, wav);
+            });
+        }
+        None => status(app, "Nothing to retry"),
+    }
+}
+
 fn show_keys(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("keys") {
         let _ = window.set_focus();
         return;
     }
     let _ = WebviewWindowBuilder::new(app, "keys", WebviewUrl::App("index.html".into()))
-        .title("Whisper Lite keys")
+        .title("Whisper Desktop keys")
         .inner_size(420.0, 260.0)
         .build();
 }
@@ -218,9 +267,11 @@ fn toggle(app: &AppHandle) {
     let Some(recording) = slot.take() else {
         match audio::Recording::start() {
             Ok(recording) => {
+                let levels = recording.meter();
                 *slot = Some(recording);
                 escape(app, true);
                 status(app, "Listening");
+                meter(app, levels);
             }
             Err(error) => status(app, &error),
         }
@@ -238,7 +289,7 @@ fn toggle(app: &AppHandle) {
 
 /// Audio to text at the cursor. The audio is kept on disk until the text lands.
 fn deliver(app: &AppHandle, wav: Vec<u8>) {
-    status(app, "Working");
+    status(app, "Transcribing");
     let app = app.clone();
     std::thread::spawn(move || {
         let started = Instant::now();
@@ -264,6 +315,7 @@ fn deliver(app: &AppHandle, wav: Vec<u8>) {
         let mut text = parts.join(" ").trim().to_string();
         if let (true, Some(key)) = (options.polish, groq.as_deref()) {
             if !text.is_empty() {
+                status(&app, "Cleaning up");
                 text = polish::polish(&state.client, key, &text, &terms);
             }
         }
@@ -279,7 +331,7 @@ fn deliver(app: &AppHandle, wav: Vec<u8>) {
         let _ = app.run_on_main_thread(move || match insert(&text, options.type_text) {
             Ok(()) => {
                 store::discard(saved);
-                status(&handle, "Ready");
+                show(&handle, "Inserted", &text);
             }
             Err(error) => status(&handle, &error),
         });
@@ -311,7 +363,7 @@ fn main() {
             ui: Default::default(),
         })
         .plugin(tauri_plugin_autostart::init(Default::default(), None))
-        .invoke_handler(tauri::generate_handler![save_keys])
+        .invoke_handler(tauri::generate_handler![save_keys, overlay_close, overlay_retry])
         .setup(|app| {
             // No Dock icon, and showing the overlay must not activate the app.
             #[cfg(target_os = "macos")]
@@ -324,24 +376,14 @@ fn main() {
             let polish = check("polish", "Clean up punctuation", options.polish)?;
             let typing = check("type", "Type instead of paste", options.type_text)?;
             let login = check("login", "Start at login", app.autolaunch().is_enabled().unwrap_or(false))?;
-            let retry = MenuItem::with_id(app, "retry", "Retry last failed recording", true, None::<&str>)?;
+            let retry_item = MenuItem::with_id(app, "retry", "Retry last failed recording", true, None::<&str>)?;
             let keys = MenuItem::with_id(app, "keys", "API keys\u{2026}", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().unwrap().clone())
-                .menu(&Menu::with_items(app, &[&retry, &polish, &typing, &login, &keys, &quit])?)
+                .menu(&Menu::with_items(app, &[&retry_item, &polish, &typing, &login, &keys, &quit])?)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
-                    "retry" => match store::last(app) {
-                        // A short pause lets focus return to the app being typed in.
-                        Some(wav) => {
-                            let app = app.clone();
-                            std::thread::spawn(move || {
-                                std::thread::sleep(Duration::from_millis(400));
-                                deliver(&app, wav);
-                            });
-                        }
-                        None => status(app, "Nothing to retry"),
-                    },
+                    "retry" => retry(app),
                     "polish" | "type" => {
                         let state = app.state::<State>();
                         let mut options = state.options.lock().unwrap();
@@ -362,8 +404,11 @@ fn main() {
                     _ => {}
                 })
                 .build(app)?;
-            app.global_shortcut().register(HOTKEY)?;
-            status(app.handle(), "Ready");
+            // Another program may hold the hotkey; say so instead of quitting.
+            match app.global_shortcut().register(HOTKEY) {
+                Ok(()) => status(app.handle(), "Ready"),
+                Err(_) => status(app.handle(), "Another app is using the hotkey. Close it, then reopen."),
+            }
             if key("openrouter").is_none() && key("groq").is_none() {
                 show_keys(app.handle());
             }

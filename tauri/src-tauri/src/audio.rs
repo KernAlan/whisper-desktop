@@ -6,7 +6,11 @@ use std::sync::{mpsc, Arc, Mutex};
 
 const RATE: u32 = 16_000;
 
+pub const BARS: usize = 31;
+
 pub struct Recording {
+    /// The live samples and their rate, for the level display.
+    live: (Samples, u32),
     stop: mpsc::Sender<()>,
     done: mpsc::Receiver<Vec<u8>>,
 }
@@ -19,7 +23,7 @@ impl Recording {
         let (ready, opened) = mpsc::channel();
         std::thread::spawn(move || match open() {
             Ok((stream, samples, rate)) => {
-                let _ = ready.send(Ok(()));
+                let _ = ready.send(Ok((samples.clone(), rate)));
                 let _ = stopped.recv();
                 drop(stream); // releases the mic as soon as recording stops
                 let samples = samples.lock().unwrap();
@@ -29,8 +33,24 @@ impl Recording {
                 let _ = ready.send(Err(error));
             }
         });
-        opened.recv().map_err(|e| e.to_string())??;
-        Ok(Self { stop, done })
+        let live = opened.recv().map_err(|e| e.to_string())??;
+        Ok(Self { live, stop, done })
+    }
+
+    /// A meter that reads the newest audio until the recording is finished.
+    pub fn meter(&self) -> impl Fn() -> Option<[f32; BARS]> + Send + 'static {
+        let samples = Arc::downgrade(&self.live.0);
+        let window = (self.live.1 as usize / 20).max(BARS);
+        move || {
+            let samples = samples.upgrade()?;
+            let samples = samples.lock().unwrap();
+            let tail = &samples[samples.len().saturating_sub(window)..];
+            let mut peaks = [0.0; BARS];
+            for (peak, slice) in peaks.iter_mut().zip(tail.chunks((tail.len() / BARS).max(1))) {
+                *peak = slice.iter().fold(0.0f32, |max, s| max.max(s.abs()));
+            }
+            Some(peaks)
+        }
     }
 
     pub fn finish(self) -> Result<Vec<u8>, String> {

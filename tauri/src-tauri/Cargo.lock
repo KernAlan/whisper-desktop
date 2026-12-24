@@ -4474,26 +4474,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wd-tauri"
-version = "0.1.0"
-dependencies = [
- "arboard",
- "base64 0.22.1",
- "cpal",
- "enigo",
- "keyring",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-single-instance",
- "windows-sys 0.59.0",
-]
-
-[[package]]
 name = "web-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4608,6 +4588,26 @@ name = "weezl"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
+
+[[package]]
+name = "whisper-desktop"
+version = "2.0.0"
+dependencies = [
+ "arboard",
+ "base64 0.22.1",
+ "cpal",
+ "enigo",
+ "keyring",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-single-instance",
+ "windows-sys 0.59.0",
+]
 
 [[package]]
 name = "winapi"

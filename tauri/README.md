@@ -28,29 +28,32 @@ updates itself.
 2. The app is not notarized. In Terminal, run
    `xattr -dr com.apple.quarantine "/Applications/Whisper Desktop.app"`.
 3. Open the app. If Settings does not open, open it from the tray.
-4. Paste your API keys in Settings and save. Do not add them with the `security`
-   command: macOS then asks for your password when the app reads them.
+4. Paste your API keys in Settings and save.
 5. Press the shortcut and speak. Click **Allow** when macOS asks for the microphone.
    The first recording can be empty; try again.
 6. In System Settings > Privacy & Security > Accessibility, turn on Whisper Desktop.
    Without it, the app cannot put text at the cursor.
 
-### Mac: after each update
+### Mac: updates
 
-The app has no Apple Developer certificate, so macOS treats each new version as a
-different app and asks for everything again:
+Every version from 2.0.7 is signed with the same certificate, so macOS keeps the
+permissions. Only the update from an older version to 2.0.7 or later asks again:
 
 1. **Keys.** Type your Mac login password and click **Always Allow** at every prompt.
-   "Allow" lasts for one read only. If you clicked "Deny", quit the app and open it again.
+   The app then copies the keys out of the keychain and does not ask again.
 2. **Microphone.** Click **Allow** when you first use the shortcut.
 3. **Accessibility.** The old entry can look on but not work. Clear it, then turn the app on again:
    `tccutil reset Accessibility com.kernalan.whisperdesktop`
+
+The keys are in `~/Library/Application Support/com.kernalan.whisperdesktop/keys.json`.
+Only your Mac user can read the file, but it is not encrypted: any program that you run
+can read it. Set a spending limit on each key.
 
 ### Mac: if something is wrong
 
 | You see | Do this |
 |---|---|
-| "I heard nothing. Check your mic." | Check the Microphone permission. Versions 2.0.3 to 2.0.5 always record silence on a Mac; install 2.0.6 or later. |
+| "I heard nothing. Check your mic." | Check the Microphone permission. Versions 2.0.3 to 2.0.5 always record silence on a Mac; install 2.0.7 or later. |
 | "the application does not have the permission to simulate input" | Do step 3 above. |
 | Password prompts that do not stop | Versions before 2.0.5 do this. Run `pkill -x whisper-desktop`, then install a newer version. |
 
@@ -61,3 +64,7 @@ Settings has a button that opens the logs.
 To publish a version: raise `version` in `tauri.conf.json`, `Cargo.toml` and
 `Cargo.lock`, commit, and push a tag
 `tauri-v<version>`.
+
+The Mac build is signed with our own certificate, from the secrets `MAC_CERTIFICATE`
+(a base64 `.p12`) and `MAC_CERTIFICATE_PASSWORD`. Keep it: with a new certificate, every
+Mac user must give the permissions again.

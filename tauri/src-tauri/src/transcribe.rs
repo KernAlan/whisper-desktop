@@ -1,5 +1,6 @@
 //! MAI-Transcribe through OpenRouter, falling back to Groq.
 
+use crate::log::log;
 use base64::Engine;
 use reqwest::blocking::{multipart, Client};
 use std::time::Duration;
@@ -39,7 +40,13 @@ pub fn transcribe(
     if let Some(key) = groq {
         for model in GROQ {
             match whisper(client, wav, key, model, terms) {
-                Ok(text) => return Ok((text, model)),
+                Ok(text) => {
+                    // A working backup must not hide why the first choice failed.
+                    if !errors.is_empty() {
+                        log!("backup used: {}", errors.join("; "));
+                    }
+                    return Ok((text, model));
+                }
                 Err(error) => errors.push(format!("{model}: {error}")),
             }
         }

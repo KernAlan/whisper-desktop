@@ -258,7 +258,7 @@ fn place(app: &AppHandle, window: &Window) -> tauri::Result<()> {
 }
 
 fn is_error(status: &str) -> bool {
-    !["Ready", "Listening", "Transcribing", "Cleaning up", "Inserted"].contains(&status)
+    !["Ready", "Listening", "Transcribing", "Cleaning up", "Inserted", crate::BACKUP].contains(&status)
 }
 
 struct Canvas<'a> {
@@ -348,6 +348,7 @@ fn paint(c: &mut Canvas, regular: &Font, bold: &Font, view: &View) {
         "Listening" => RECORDING,
         "Transcribing" | "Cleaning up" => WORKING,
         "Inserted" => DONE,
+        crate::BACKUP => WORKING,
         _ => RECORDING,
     };
     let status = if error { "PROBLEM · AUDIO KEPT".to_string() } else { view.status.to_uppercase() };

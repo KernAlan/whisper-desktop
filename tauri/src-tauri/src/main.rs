@@ -20,6 +20,8 @@ use tauri::{AppHandle, Manager, RunEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, ShortcutState};
 
 pub(crate) const HOTKEY: &str = "CommandOrControl+Shift+Space";
+/// Shown in place of "Inserted" when the first-choice model failed.
+pub(crate) const BACKUP: &str = "Inserted · backup model";
 const SERVICE: &str = "whisper-desktop";
 
 struct State {
@@ -73,6 +75,7 @@ fn show_status(app: &AppHandle, title: &str) {
     let linger = match title {
         "Ready" | "Listening" | "Transcribing" | "Cleaning up" => return,
         "Inserted" => Duration::from_millis(900),
+        BACKUP => Duration::from_millis(3000),
         _ => Duration::from_secs(8),
     };
     let app = app.clone();
@@ -181,7 +184,9 @@ fn set_option(app: &AppHandle, name: &str, on: bool) {
 }
 
 /// Audio to final text, piece by piece.
-fn transcribe_all(app: &AppHandle, wav: &[u8]) -> Result<String, String> {
+/// Also says whether a backup stood in for the first choice.
+fn transcribe_all(app: &AppHandle, wav: &[u8]) -> Result<(String, bool), String> {
+    let mut backup = false;
     let started = Instant::now();
     let state = app.state::<State>();
     let polish_on = state.options.lock().unwrap().polish;
@@ -191,6 +196,8 @@ fn transcribe_all(app: &AppHandle, wav: &[u8]) -> Result<String, String> {
     for piece in audio::split(wav) {
         let (text, model) = transcribe::transcribe(&state.client, &piece, &terms, openrouter.as_deref(), groq.as_deref())?;
         log!("{model} {} ms", started.elapsed().as_millis());
+        // With no OpenRouter key, Groq is the first choice, not a backup.
+        backup |= openrouter.is_some() && model != transcribe::PRIMARY;
         parts.push(text);
     }
     let mut text = parts.join(" ").trim().to_string();
@@ -200,7 +207,7 @@ fn transcribe_all(app: &AppHandle, wav: &[u8]) -> Result<String, String> {
             text = polish::polish(&state.client, key, &text, &terms);
         }
     }
-    Ok(text)
+    Ok((text, backup))
 }
 
 /// A modifier still held from the hotkey would turn Ctrl+V into another shortcut.
@@ -361,8 +368,8 @@ fn deliver(app: &AppHandle, wav: Vec<u8>) {
         let started = Instant::now();
         let saved = store::keep(&app, &wav);
         log!("recorded {:.1} s", wav.len() as f64 / 32_000.0);
-        let text = match transcribe_all(&app, &wav) {
-            Ok(text) => text,
+        let (text, backup) = match transcribe_all(&app, &wav) {
+            Ok(done) => done,
             Err(error) => {
                 log!("{error}");
                 store::note(saved.as_deref(), &error);
@@ -387,7 +394,7 @@ fn deliver(app: &AppHandle, wav: Vec<u8>) {
                 // Includes the pause before the clipboard is put back.
                 log!("delivered {} ms after stop", started.elapsed().as_millis());
                 store::discard(saved);
-                status(&handle, "Inserted");
+                status(&handle, if backup { BACKUP } else { "Inserted" });
             }
             Err(error) => {
                 store::note(saved.as_deref(), &error);

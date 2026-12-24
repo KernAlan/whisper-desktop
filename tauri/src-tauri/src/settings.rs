@@ -107,7 +107,7 @@ pub fn save(app: AppHandle, openrouter: String, groq: String, words: String) -> 
 pub async fn retry_recording(app: AppHandle, id: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let wav = store::read(&app, &id).ok_or("That recording is gone")?;
-        let text = crate::transcribe_all(&app, &wav).map_err(|error| {
+        let (text, _) = crate::transcribe_all(&app, &wav).map_err(|error| {
             log!("{error}");
             store::note(store::path(&app, &id).as_deref(), &error);
             error

@@ -1,5 +1,7 @@
 # Product Gaps
 
+> Written for the retired Electron version 1. "Implemented" here means version 1, not the current app.
+
 The product promise is: speak naturally into any interface, get clean text in the right place, and keep working without touching the keyboard.
 
 This document tracks the gaps between that promise and the current product. It is ordered by dependency and user impact, not by implementation convenience.
